@@ -13,7 +13,7 @@ import java.io.File
  * shows the consent UI; the result arrives in [InstallResultReceiver]. There are no
  * silent installs: the user always approves.
  */
-class InstallRepository(private val context: Context) {
+open class InstallRepository(private val context: Context) {
 
     fun canRequestPackageInstalls(): Boolean =
         if (Build.VERSION.SDK_INT >= 26) {
@@ -31,27 +31,50 @@ class InstallRepository(private val context: Context) {
      * Copies [apkFile] into a PackageInstaller session and commits it, which makes the
      * system show the install consent UI. The result arrives in [InstallResultReceiver].
      */
-    fun install(apkFile: File, label: String, requestCode: Int): Result<Unit> = runCatching {
-        val installer = context.packageManager.packageInstaller
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            setAppLabel(label)
+    open fun install(apkFile: File, label: String, requestCode: Int): Result<Unit> =
+        install(apkFile, label, requestCode) { _ -> }
+
+    /** The callback persists session identity before any bytes are committed. */
+    open fun install(
+        apkFile: File,
+        label: String,
+        requestCode: Int,
+        onSessionCreated: (Int) -> Unit,
+    ): Result<Unit> {
+        var installer: PackageInstaller? = null
+        var sessionId: Int? = null
+        return runCatching {
+            val packageInstaller = context.packageManager.packageInstaller
+            installer = packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppLabel(label)
+            }
+            val createdSessionId = packageInstaller.createSession(params)
+            sessionId = createdSessionId
+            onSessionCreated(createdSessionId)
+            packageInstaller.openSession(createdSessionId).use { session ->
+                session.openWrite("myapps", 0, apkFile.length()).use { out ->
+                    apkFile.inputStream().use { it.copyTo(out) }
+                }
+                val intent = Intent(context, InstallResultReceiver::class.java).apply {
+                    action = InstallResultReceiver.ACTION_INSTALL_RESULT
+                    putExtra(InstallResultReceiver.EXTRA_REQUEST_CODE, requestCode)
+                    putExtra(InstallResultReceiver.EXTRA_SESSION_ID, createdSessionId)
+                }
+                val flags = if (Build.VERSION.SDK_INT >= 31) {
+                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                } else {
+                    @Suppress("DEPRECATION") PendingIntent.FLAG_UPDATE_CURRENT
+                }
+                session.commit(PendingIntent.getBroadcast(context, requestCode, intent, flags).intentSender)
+            }
+        }.onFailure {
+            sessionId?.let { id -> runCatching { installer?.abandonSession(id) } }
         }
-        val sessionId = installer.createSession(params)
-        installer.openSession(sessionId).use { session ->
-            session.openWrite("myapps", 0, apkFile.length()).use { out ->
-                apkFile.inputStream().use { it.copyTo(out) }
-            }
-            val intent = Intent(context, InstallResultReceiver::class.java).apply {
-                action = InstallResultReceiver.ACTION_INSTALL_RESULT
-                putExtra(InstallResultReceiver.EXTRA_REQUEST_CODE, requestCode)
-            }
-            val flags = if (Build.VERSION.SDK_INT >= 31) {
-                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            } else {
-                @Suppress("DEPRECATION") PendingIntent.FLAG_UPDATE_CURRENT
-            }
-            session.commit(PendingIntent.getBroadcast(context, requestCode, intent, flags).intentSender)
-        }
+    }
+
+    open fun abandonSession(sessionId: Int) {
+        runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
     }
 
     companion object {

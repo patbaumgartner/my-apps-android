@@ -56,20 +56,27 @@ Per app, independently:
 `UpdateDecision.shouldOffer(installedVersionCode, lastOfferedFingerprint,
 candidateFingerprint, candidateVersionCode)` decides offers:
 
-- offer only when the candidate `versionCode` is strictly greater than the
-  installed one — **never downgrade**;
-- never re-offer an unchanged build (fingerprint match → skip);
+- never re-offer an unchanged build whose installation was actually confirmed
+  (fingerprint match → skip); failed, cancelled and unconfirmed sessions remain
+  retryable;
+- a different fingerprint is offered even when the tag-derived code is not newer,
+  because tags are only hints and the archive may legitimately be newer;
 - exception: a stable (`vX.Y.Z`) candidate while a snapshot is installed is the
   Snapshot → Stable channel switch and is offered even with a lower versionCode.
 
 Snapshot `versionCode` is `2_000_000_000 + GITHUB_RUN_NUMBER`; stable
-`vX.Y.Z` maps to `major*10000 + minor*100 + patch`, so snapshots always sort
-above stables of the same era. The two constants (`SNAPSHOT_VERSION_CODE_BASE`
-in `UpdateDecision.kt`, the `2000000000` literal in `release.yml`) must stay in
-sync — `scripts/check-snapshot-base.mjs` fails CI otherwise.
+`vX.Y.Z` maps to `major*10000 + minor*100 + patch`, with minor and patch bounded
+to 0–99 and every stable result below the snapshot base. Malformed, overflowing,
+component-colliding and snapshot-range tags yield no derived code. The two
+constants (`SNAPSHOT_VERSION_CODE_BASE` in `UpdateDecision.kt`, the `2000000000`
+literal in `release.yml`) must stay in sync — `scripts/check-snapshot-base.mjs`
+fails CI otherwise. Installed-channel detection uses `versionName` when present,
+so a stable or debug build with a high versionCode is not mistaken for a snapshot.
 
-After download, `UpdateDecision.afterDownload` re-checks against the APK's own
-versionCode. The Snapshot → Stable switch returns `MANUAL_ACTION_REQUIRED` for
+After download, `UpdateDecision.afterDownload` is authoritative and re-checks
+against the APK's own versionCode, accepting an archive-newer update even when
+its tag was misleading and refusing every actual downgrade. The Snapshot → Stable
+switch returns `MANUAL_ACTION_REQUIRED` for
 all apps, including myApps. Android has no supported data-preserving in-place
 downgrade API, and automatic uninstall would erase app data, so the app never
 calls `PackageInstaller.uninstall` or requests `REQUEST_DELETE_PACKAGES`. The UI
@@ -103,7 +110,11 @@ Before `PackageInstaller` is invoked, the downloaded APK must pass **all** of:
 Android `PackageInstaller` with explicit **user approval** — no silent installs.
 No tokens or keys are embedded; the GitHub REST API is used unauthenticated
 (60 req/h per IP, ETag-cached, timeouts, rate-limit/offline handling). Pending
-installs are recovered after process death (`InstallResultReceiver`).
+installs are bounded per approved repository and persist request code, session id,
+expected version and candidate fingerprint before commit. Results must match both
+identities. Restart recovery accepts success only when the expected installed
+version and trusted signer are observed; all other old sessions are abandoned and
+become retryable rather than being treated as resumable or successful.
 
 ### 7. Self-update
 
@@ -120,6 +131,10 @@ never in git.
 - A compromised GitHub account or repo cannot push a malicious update: wrong
   signer or package ID fails verification.
 - A tampered download fails the SHA-256 check.
-- Signing-key rotation is supported without uninstall: add the new fingerprint
-  to the lineage list in the same release that introduces it.
+- Signing-key rotation is supported without uninstall, but requires two stages:
+  first publish an updater still signed with the old key whose registry trusts
+  both old and new fingerprints; only after that registry has rolled out may
+  later releases switch to the new key. An older registry cannot trust a future
+  fingerprint, so adding a fingerprint in the same release that first uses it
+  would strand those users.
 - Trade-off: the app cannot install arbitrary apps by design; that is the point.

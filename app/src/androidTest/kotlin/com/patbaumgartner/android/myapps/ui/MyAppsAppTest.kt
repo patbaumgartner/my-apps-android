@@ -13,7 +13,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.rule.GrantPermissionRule
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.rules.TestRule
+import org.junit.runner.Description
+import org.junit.runners.model.Statement
 import com.patbaumgartner.android.myapps.R
 import com.patbaumgartner.android.myapps.data.notify.Notifier
 import org.junit.Assert.assertNotNull
@@ -39,7 +42,20 @@ class MyAppsAppTest {
     // The activity asks for POST_NOTIFICATIONS on API 33+; grant it so no system
     // dialog overlays the UI under test.
     @get:Rule
-    val permission = GrantPermissionRule.grant(Manifest.permission.POST_NOTIFICATIONS)
+    val permission = object : TestRule {
+        override fun apply(base: Statement, description: Description): Statement = object : Statement() {
+            override fun evaluate() {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    val instrumentation = InstrumentationRegistry.getInstrumentation()
+                    instrumentation.uiAutomation.grantRuntimePermission(
+                        instrumentation.targetContext.packageName,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    )
+                }
+                base.evaluate()
+            }
+        }
+    }
 
     @get:Rule
     val compose = createAndroidComposeRule<MainActivity>()

@@ -50,9 +50,7 @@ object ApkVerifier {
         if (meta.signerCertSha256 == null) {
             return Result.failure(VerifyException(VerifyFailure.UNSIGNED, app, meta))
         }
-        val normalized = Checksums.normalizeFingerprint(meta.signerCertSha256)
-        val trusted = app.signerCertSha256.any { Checksums.normalizeFingerprint(it) == normalized }
-        if (!trusted) {
+        if (!isTrustedSigner(app, meta.signerCertSha256)) {
             return Result.failure(VerifyException(VerifyFailure.UNTRUSTED_SIGNER, app, meta))
         }
         if (meta.minSdk > deviceSdkInt) {
@@ -76,6 +74,11 @@ object ApkVerifier {
         }
         return Result.success(meta)
     }
+
+    fun isTrustedSigner(app: ApprovedApp, fingerprint: String?): Boolean =
+        fingerprint != null && app.signerCertSha256.any {
+            Checksums.normalizeFingerprint(it) == Checksums.normalizeFingerprint(fingerprint)
+        }
 }
 
 class VerifyException(val failure: VerifyFailure, val app: ApprovedApp, val meta: ApkMetadata) :

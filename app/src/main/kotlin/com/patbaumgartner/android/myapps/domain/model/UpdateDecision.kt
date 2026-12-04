@@ -4,13 +4,13 @@ package com.patbaumgartner.android.myapps.domain.model
  * Update logic driven by APK `versionCode`, never by tag names.
  *
  * Two decision points:
- * 1. [shouldOffer] — before downloading: always offer when the app is not installed;
- *    when installed, never offer a candidate whose versionCode is not newer
- *    ([Offer.NO_UPDATE], so up-to-date apps are not listed or re-installed), and skip a
- *    candidate identical to the last one offered (so an unchanged snapshot is never
- *    repeatedly offered). The single exception is a stable (`vX.Y.Z`) candidate while a
- *    snapshot is installed: that is the user switching channels back to Stable, so it is
- *    offered even though its versionCode is lower (see [isDowngradeInstall]).
+ * 1. [shouldOffer] — before downloading: always offer when the app is not installed and
+ *    skip a candidate identical to the last successfully installed one. A different
+ *    fingerprint is offered even when its tag-derived versionCode is not newer: tags are
+ *    only hints, and [afterDownload] must get the chance to accept an archive-newer update
+ *    or reject an actual downgrade. The single exception is a stable (`vX.Y.Z`) candidate
+ *    while a snapshot is installed: that channel switch remains manual-only (see
+ *    [isDowngradeInstall]).
  * 2. [afterDownload] — after the APK is downloaded and verified: install only when the
  *    archive's versionCode is newer than the installed one. A stable release over a
  *    snapshot requires manual action because Android has no supported in-place downgrade
@@ -57,13 +57,16 @@ object UpdateDecision {
         lastOfferedFingerprint: String?,
         candidateFingerprint: String,
         candidateVersionCode: Long? = null,
+        installedVersionName: String? = null,
     ): Offer {
         if (installedVersionCode == null) return Offer.YES
-        val channelSwitch = candidateVersionCode != null && isSnapshotVersionCode(installedVersionCode)
-        if (!channelSwitch && candidateVersionCode != null && candidateVersionCode <= installedVersionCode) {
-            return Offer.NO_UPDATE
+        val channelSwitch = candidateVersionCode != null && isSnapshotInstalled(installedVersionCode, installedVersionName)
+        if (candidateFingerprint == lastOfferedFingerprint) {
+            if (!channelSwitch && candidateVersionCode != null && candidateVersionCode <= installedVersionCode) {
+                return Offer.NO_UPDATE
+            }
+            return Offer.SKIP_UNCHANGED
         }
-        if (candidateFingerprint == lastOfferedFingerprint) return Offer.SKIP_UNCHANGED
         return Offer.YES
     }
 
@@ -84,12 +87,16 @@ object UpdateDecision {
      *   data-preserving in-place downgrade, so this case requires manual action; every
      *   other older archive is refused.
      */
-    fun afterDownload(installedVersionCode: Long?, archiveVersionCode: Long, stableRelease: Boolean = false): Install =
-        when {
-            installedVersionCode == null || archiveVersionCode > installedVersionCode -> Install.PROCEED
-            stableRelease && isSnapshotVersionCode(installedVersionCode) -> Install.MANUAL_ACTION_REQUIRED
-            else -> Install.NO_UPDATE
-        }
+    fun afterDownload(
+        installedVersionCode: Long?,
+        archiveVersionCode: Long,
+        stableRelease: Boolean = false,
+        installedVersionName: String? = null,
+    ): Install = when {
+        installedVersionCode == null || archiveVersionCode > installedVersionCode -> Install.PROCEED
+        stableRelease && isSnapshotInstalled(installedVersionCode, installedVersionName) -> Install.MANUAL_ACTION_REQUIRED
+        else -> Install.NO_UPDATE
+    }
 
     /**
      * True when installing [candidateVersionCode] over [installedVersionCode] is the
@@ -97,10 +104,21 @@ object UpdateDecision {
      * Android refuses downgrades at install time. The caller must show manual-action
      * guidance and must never uninstall automatically because that erases app data.
      */
-    fun isDowngradeInstall(installedVersionCode: Long?, candidateVersionCode: Long): Boolean =
-        installedVersionCode != null &&
-            candidateVersionCode <= installedVersionCode &&
-            isSnapshotVersionCode(installedVersionCode)
+    fun isDowngradeInstall(
+        installedVersionCode: Long?,
+        candidateVersionCode: Long,
+        installedVersionName: String? = null,
+    ): Boolean = installedVersionCode != null &&
+        candidateVersionCode <= installedVersionCode &&
+        isSnapshotInstalled(installedVersionCode, installedVersionName)
+
+    /** Version name distinguishes a real snapshot from a stable/debug build with a high code. */
+    fun isSnapshotInstalled(versionCode: Long, versionName: String?): Boolean =
+        if (versionName.isNullOrBlank()) {
+            isSnapshotVersionCode(versionCode)
+        } else {
+            versionName == "snapshot" || versionName.startsWith("snapshot-")
+        }
 
     /**
      * Derives a display versionCode from a `vX.Y.Z` tag using the ecosystem release
@@ -109,8 +127,14 @@ object UpdateDecision {
      * own versionCode.
      */
     fun versionCodeFromTag(tag: String): Long? {
-        val match = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)$").matchEntire(tag.trim()) ?: return null
-        val (major, minor, patch) = match.destructured
-        return major.toLong() * 10000 + minor.toLong() * 100 + patch.toLong()
+        val match = Regex("^v?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$")
+            .matchEntire(tag) ?: return null
+        val (majorText, minorText, patchText) = match.destructured
+        val major = majorText.toLongOrNull() ?: return null
+        val minor = minorText.toLongOrNull() ?: return null
+        val patch = patchText.toLongOrNull() ?: return null
+        if (minor > 99 || patch > 99 || major > (SNAPSHOT_VERSION_CODE_BASE - 1) / 10000) return null
+        val versionCode = major * 10000 + minor * 100 + patch
+        return versionCode.takeIf { it in 0 until SNAPSHOT_VERSION_CODE_BASE }
     }
 }

@@ -38,16 +38,18 @@ updates **itself** through the same verified pipeline.
 - **Snapshot** (opt-in per app): `GET /repos/{owner}/{repo}/releases/tags/snapshot`,
   which must be a prerelease.
 
-Updates are decided by APK `versionCode`, never by tags. Before downloading, a
-candidate whose tag-derived versionCode is not newer than the installed one is
-not offered at all. The app never downgrades automatically and never re-offers
-an unchanged snapshot. One exception: switching from Snapshot back to Stable
-while a snapshot is installed keeps the stable choice visible as **Manual action
-only**, not an ordinary update. Android has no supported data-preserving in-place
-downgrade, so myApps never uninstalls the snapshot automatically. A manual
-uninstall erases app data, including decks, presets, credentials, and settings:
-export or back up data where available first, then verify the stable APK against
-`SHA256SUMS` before installing it. See `UpdateDecision`.
+Updates are decided by the verified APK's `versionCode`, never by tags. Tags are
+only pre-download hints: a new release fingerprint still reaches the authoritative
+archive check when its tag looks older, so a bad tag cannot hide a valid update.
+The app never downgrades automatically and never re-offers an unchanged snapshot
+whose install succeeded; failed and cancelled installs remain retryable. One
+exception: switching from Snapshot back to Stable while a snapshot is installed
+keeps the stable choice visible as **Manual action only**, not an ordinary update.
+Android has no supported data-preserving in-place downgrade, so myApps never
+uninstalls the snapshot automatically. A manual uninstall erases app data,
+including decks, presets, credentials, and settings: export or back up data where
+available first, then verify the stable APK against `SHA256SUMS` before installing
+it. See `UpdateDecision`.
 
 ## Trust model
 

@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.patbaumgartner.android.myapps.R
 import com.patbaumgartner.android.myapps.data.CheckOutcome
+import com.patbaumgartner.android.myapps.data.PendingRecovery
 import com.patbaumgartner.android.myapps.data.PipelineResult
 import com.patbaumgartner.android.myapps.data.UpdateChecker
 import com.patbaumgartner.android.myapps.data.UpdatePipeline
@@ -23,6 +24,7 @@ import com.patbaumgartner.android.myapps.domain.model.Channel
 import com.patbaumgartner.android.myapps.domain.model.ReleaseInfo
 import com.patbaumgartner.android.myapps.domain.trust.ApprovedApp
 import com.patbaumgartner.android.myapps.domain.trust.TrustRegistry
+import com.patbaumgartner.android.myapps.domain.verify.ApkVerifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 enum class AppStatus {
     IDLE,
@@ -44,6 +47,7 @@ enum class AppStatus {
     INSTALLING,
     INSTALL_FAILED,
     CHECK_FAILED,
+    SIGNATURE_CONFLICT,
 }
 
 data class AppUiState(
@@ -62,6 +66,18 @@ data class AppUiState(
 )
 
 data class DiscoveredRepo(val name: String, val description: String?)
+
+internal class RepoOperationGenerations {
+    private val values = ConcurrentHashMap<String, Long>()
+
+    fun next(repo: String): Long {
+        val next = (values[repo] ?: 0L) + 1L
+        values[repo] = next
+        return next
+    }
+
+    fun isCurrent(repo: String, generation: Long): Boolean = values[repo] == generation
+}
 
 class MyAppsViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -96,25 +112,29 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
     val backgroundChecksEnabled: StateFlow<Boolean> = MutableStateFlow(settings.backgroundChecksEnabled)
     val notificationsEnabled: StateFlow<Boolean> = MutableStateFlow(settings.notificationsEnabled)
 
-    private val requestCodes = mutableMapOf<Int, String>()
-    private var nextRequestCode = 1000
+    private val generations = RepoOperationGenerations()
+    private val recoveryMessages = mutableMapOf<String, String>()
 
     init {
         InstallResultReceiver.listener = InstallResultReceiver.Listener { code, status, message ->
-            if (status == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                // The system consent dialog is showing; the final status arrives later with the
-                // same request code, so the mapping must stay until a terminal status.
-                requestCodes[code]?.let { onInstallResult(it, status, message) }
-            } else {
-                val repo = requestCodes.remove(code) ?: return@Listener
-                onInstallResult(repo, status, message)
-            }
+            val pending = settings.pendingInstallForRequestCode(code) ?: return@Listener
+            onInstallResult(pending.repo, code, status, message)
         }
-        // Recover state after a process replacement (notably self-update).
+        // Reconcile every repository; a self-update replaces this process before it can show a result.
         viewModelScope.launch {
-            pipeline.reconcilePendingInstall()?.let { (repo, _) ->
-                _globalMessage.value = "Updated to the latest version."
-                refreshOne(repo)
+            pipeline.reconcilePendingInstalls().forEach { recovery ->
+                when (recovery) {
+                    is PendingRecovery.Success -> {
+                        val app = TrustRegistry.findByRepo(recovery.repo)
+                        if (app != null && settings.notificationsEnabled) notifier.notifyAppUpdated(app.displayName)
+                        if (recovery.repo == TrustRegistry.SELF_REPO) {
+                            _globalMessage.value = getApplication<Application>().getString(R.string.update_self_success)
+                        }
+                    }
+
+                    is PendingRecovery.Retry ->
+                        recoveryMessages[recovery.repo] = recovery.message
+                }
             }
             refreshAll()
         }
@@ -127,23 +147,27 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshOne(repo: String) {
         val state = _apps.value[repo] ?: return
+        val generation = nextGeneration(repo)
         viewModelScope.launch {
-            updateState(repo) { it.copy(status = AppStatus.CHECKING, message = null, requiresUninstall = false) }
+            updateState(repo, generation) {
+                it.copy(status = AppStatus.CHECKING, message = null, requiresUninstall = false)
+            }
             val installed = withContext(Dispatchers.IO) { installedApps.get(state.app.packageId) }
             when (val outcome = checker.check(state.app, installed)) {
-                is CheckOutcome.UpdateAvailable -> updateState(repo) {
+                is CheckOutcome.UpdateAvailable -> updateState(repo, generation) {
+                    val recovery = recoveryMessages[repo]
                     it.copy(
                         installed = installed,
-                        status = if (outcome.requiresUninstall) {
-                            AppStatus.MANUAL_ACTION_REQUIRED
-                        } else {
-                            AppStatus.UPDATE_AVAILABLE
+                        status = when {
+                            recovery != null -> AppStatus.INSTALL_FAILED
+                            outcome.requiresUninstall -> AppStatus.MANUAL_ACTION_REQUIRED
+                            else -> AppStatus.UPDATE_AVAILABLE
                         },
                         release = outcome.release,
                         selection = outcome.selection,
                         fingerprint = outcome.fingerprint,
                         requiresUninstall = outcome.requiresUninstall,
-                        message = if (outcome.requiresUninstall) {
+                        message = recovery ?: if (outcome.requiresUninstall) {
                             getApplication<Application>().getString(R.string.update_reinstall_hint)
                         } else {
                             null
@@ -151,25 +175,39 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
 
-                is CheckOutcome.NotInstalled -> updateState(repo) {
+                is CheckOutcome.NotInstalled -> updateState(repo, generation) {
+                    val recovery = recoveryMessages[repo]
                     it.copy(
                         installed = null,
-                        status = AppStatus.NOT_INSTALLED,
+                        status = if (recovery == null) AppStatus.NOT_INSTALLED else AppStatus.INSTALL_FAILED,
                         release = outcome.release,
                         selection = outcome.selection,
                         fingerprint = outcome.fingerprint,
+                        message = recovery,
                     )
                 }
 
-                is CheckOutcome.UpToDate -> updateState(repo) {
+                is CheckOutcome.UpToDate -> updateState(repo, generation) {
                     it.copy(installed = installed, status = AppStatus.UP_TO_DATE, release = outcome.release, message = null)
                 }
 
-                is CheckOutcome.Unchanged -> updateState(repo) {
+                is CheckOutcome.Unchanged -> updateState(repo, generation) {
                     it.copy(installed = installed, status = AppStatus.UNCHANGED, release = outcome.release, message = null)
                 }
 
-                is CheckOutcome.Failed -> updateState(repo) {
+                is CheckOutcome.SignatureConflict -> updateState(repo, generation) {
+                    it.copy(
+                        installed = installed,
+                        status = AppStatus.SIGNATURE_CONFLICT,
+                        release = null,
+                        selection = null,
+                        fingerprint = null,
+                        requiresUninstall = false,
+                        message = getApplication<Application>().getString(R.string.signature_conflict_hint),
+                    )
+                }
+
+                is CheckOutcome.Failed -> updateState(repo, generation) {
                     it.copy(installed = installed, status = AppStatus.CHECK_FAILED, message = outcome.message)
                 }
             }
@@ -180,27 +218,42 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
     fun install(repo: String) {
         val state = _apps.value[repo] ?: return
         if (state.status == AppStatus.MANUAL_ACTION_REQUIRED) return
+        startVerifiedDownload(repo, state)
+    }
+
+    /** Tag-indicated downgrades are checked against the archive before any install decision. */
+    fun verifyManualCandidate(repo: String) {
+        val state = _apps.value[repo] ?: return
+        if (state.status != AppStatus.MANUAL_ACTION_REQUIRED) return
+        startVerifiedDownload(repo, state)
+    }
+
+    private fun startVerifiedDownload(repo: String, state: AppUiState) {
         val selection = state.selection ?: return
         val release = state.release ?: return
+        val generation = nextGeneration(repo)
+        recoveryMessages.remove(repo)
         viewModelScope.launch {
-            updateState(repo) {
+            updateState(repo, generation) {
                 it.copy(status = AppStatus.DOWNLOADING, message = null, progressBytes = 0, totalBytes = selection.apk.size)
             }
-            when (val result = pipeline.downloadVerifyAndStage(state.app, release, selection) { done, total ->
-                updateState(repo) { s -> s.copy(progressBytes = done, totalBytes = total) }
+            when (val result = pipeline.downloadVerifyAndStageIfCurrent(
+                state.app,
+                release,
+                selection,
+                { generations.isCurrent(repo, generation) },
+            ) { done, total ->
+                updateState(repo, generation) { s -> s.copy(progressBytes = done, totalBytes = total) }
             }) {
-                is PipelineResult.Failed -> updateState(repo) {
+                is PipelineResult.Failed -> updateState(repo, generation) {
                     it.copy(status = AppStatus.INSTALL_FAILED, message = result.message)
                 }
 
-                is PipelineResult.NoUpdate -> {
-                    settings.setLastOfferedFingerprint(repo, state.fingerprint.orEmpty())
-                    updateState(repo) {
-                        it.copy(status = AppStatus.UP_TO_DATE, message = "Already up to date (no downgrade).")
-                    }
+                is PipelineResult.NoUpdate -> updateState(repo, generation) {
+                    it.copy(status = AppStatus.UP_TO_DATE, message = "Already up to date (no downgrade).")
                 }
 
-                is PipelineResult.ManualActionRequired -> updateState(repo) {
+                is PipelineResult.ManualActionRequired -> updateState(repo, generation) {
                     it.copy(
                         status = AppStatus.MANUAL_ACTION_REQUIRED,
                         requiresUninstall = true,
@@ -209,52 +262,67 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 is PipelineResult.ReadyToInstall -> {
-                    settings.setLastOfferedFingerprint(repo, state.fingerprint.orEmpty())
-                    updateState(repo) { it.copy(status = AppStatus.INSTALLING) }
-                    requestInstall(repo, result.apkFile)
+                    updateState(repo, generation) { it.copy(status = AppStatus.INSTALLING) }
+                    requestInstall(repo, result.apkFile, generation)
                 }
             }
         }
     }
 
     /** Hands a verified APK to the system installer (user approves in the system UI). */
-    private fun requestInstall(repo: String, apkFile: File) {
-        val code = nextRequestCode++
-        requestCodes[code] = repo
-        val label = _apps.value[repo]?.app?.displayName ?: repo
-        installer.install(apkFile, label, code).onFailure { error ->
-            requestCodes.remove(code)
-            updateState(repo) {
-                it.copy(status = AppStatus.INSTALL_FAILED, message = error.message)
+    private fun requestInstall(repo: String, apkFile: File, generation: Long) {
+        if (!generations.isCurrent(repo, generation)) return
+        val app = _apps.value[repo]?.app ?: return
+        val code = runCatching { settings.nextInstallRequestCode() }.getOrElse { error ->
+            updateState(repo) { it.copy(status = AppStatus.INSTALL_FAILED, message = error.message) }
+            return
+        }
+        pipeline.requestInstall(app, apkFile, code).onFailure { error ->
+            if (settings.pendingInstallForRequestCode(code)?.repo == repo) {
+                updateState(repo) { it.copy(status = AppStatus.INSTALL_FAILED, message = error.message) }
             }
         }
     }
 
-    private fun onInstallResult(repo: String, status: Int, message: String?) {
+    private fun onInstallResult(repo: String, requestCode: Int, status: Int, message: String?) {
         viewModelScope.launch {
             if (status == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                // Not terminal: keep INSTALLING while the system shows the consent UI.
                 updateState(repo) { it.copy(status = AppStatus.INSTALLING, message = null) }
                 return@launch
             }
+            val pending = settings.pendingInstallForRequestCode(requestCode) ?: return@launch
+            val app = TrustRegistry.findByRepo(repo) ?: return@launch
             val text = InstallRepository.statusMessage(status, message)
-            val success = status == android.content.pm.PackageInstaller.STATUS_SUCCESS
-            updateState(repo) {
-                it.copy(
-                    status = if (success) AppStatus.UP_TO_DATE else AppStatus.INSTALL_FAILED,
-                    message = text,
-                )
+            if (status != android.content.pm.PackageInstaller.STATUS_SUCCESS) {
+                updateState(repo) { it.copy(status = AppStatus.INSTALL_FAILED, message = text) }
+                return@launch
             }
-            if (success) {
-                _apps.value[repo]?.let { state ->
-                    if (settings.notificationsEnabled) notifier.notifyAppUpdated(state.app.displayName)
-                }
-                refreshOne(repo)
+
+            val installed = withContext(Dispatchers.IO) { installedApps.get(app.packageId) }
+            val confirmed = installed != null && pending.expectedVersionCode > 0 &&
+                installed.versionCode >= pending.expectedVersionCode &&
+                ApkVerifier.isTrustedSigner(app, installed.signerCertSha256)
+            if (!confirmed) {
+                val failure = "Install success could not be confirmed on this device. Retry the install."
+                settings.recordPendingFailure(repo, failure)
+                updateState(repo) { it.copy(status = AppStatus.INSTALL_FAILED, message = failure) }
+                return@launch
             }
+            if (pending.fingerprint.isNotEmpty()) settings.setLastOfferedFingerprint(repo, pending.fingerprint)
+            settings.clearPendingInstall(repo, pending.sessionId)
+            updateState(repo) { it.copy(status = AppStatus.UP_TO_DATE, message = text) }
+            if (repo == TrustRegistry.SELF_REPO) {
+                _globalMessage.value = getApplication<Application>().getString(R.string.update_self_success)
+            }
+            if (settings.notificationsEnabled) notifier.notifyAppUpdated(app.displayName)
+            refreshOne(repo)
         }
     }
 
     fun setChannel(repo: String, channel: Channel) {
+        pipeline.abandonPendingInstall(repo)
+        nextGeneration(repo)
+        recoveryMessages.remove(repo)
         settings.setChannel(repo, channel)
         updateState(repo) {
             it.copy(
@@ -303,7 +371,10 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun updateState(repo: String, transform: (AppUiState) -> AppUiState) {
+    private fun nextGeneration(repo: String): Long = generations.next(repo)
+
+    private fun updateState(repo: String, generation: Long? = null, transform: (AppUiState) -> AppUiState) {
+        if (generation != null && !generations.isCurrent(repo, generation)) return
         _apps.update { map -> map[repo]?.let { map + (repo to transform(it)) } ?: map }
     }
 }
