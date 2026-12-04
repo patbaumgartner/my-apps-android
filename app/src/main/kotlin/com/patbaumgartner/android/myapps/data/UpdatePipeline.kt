@@ -14,11 +14,19 @@ import com.patbaumgartner.android.myapps.domain.model.Channel
 import com.patbaumgartner.android.myapps.domain.model.ReleaseInfo
 import com.patbaumgartner.android.myapps.domain.model.UpdateDecision
 import com.patbaumgartner.android.myapps.domain.trust.ApprovedApp
+import com.patbaumgartner.android.myapps.domain.trust.TrustRegistry
 import com.patbaumgartner.android.myapps.domain.verify.ApkVerifier
 import com.patbaumgartner.android.myapps.domain.verify.Checksums
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** Outcome of a single app update check. */
 sealed interface CheckOutcome {
@@ -35,18 +43,19 @@ sealed interface CheckOutcome {
 
     data class UpToDate(val release: ReleaseInfo?) : CheckOutcome
     data class Unchanged(val release: ReleaseInfo, val fingerprint: String) : CheckOutcome
+    data class SignatureConflict(val installedFingerprint: String) : CheckOutcome
     data class Failed(val message: String) : CheckOutcome
 }
 
-/**
- * Checks one approved app on its configured channel and decides whether an update should
- * be offered. Network I/O runs on [Dispatchers.IO] via the injected client.
- */
+/** Checks one approved app on its configured channel without weakening signer verification. */
 class UpdateChecker(
     private val gitHub: GitHubClient,
     private val settings: SettingsRepository,
 ) {
     suspend fun check(app: ApprovedApp, installed: InstalledApp?): CheckOutcome = withContext(Dispatchers.IO) {
+        if (installed != null && !ApkVerifier.isTrustedSigner(app, installed.signerCertSha256)) {
+            return@withContext CheckOutcome.SignatureConflict(installed.signerCertSha256)
+        }
         val channel = settings.channelFor(app.repo)
         val tag = if (channel == Channel.SNAPSHOT) SNAPSHOT_TAG else null
         val gh = if (tag == null) {
@@ -63,8 +72,7 @@ class UpdateChecker(
                 ?: return@withContext CheckOutcome.Failed("cached release unreadable")
 
             is GitHubResult.HttpError, is GitHubResult.NetworkError -> {
-                // Rate limits (60 req/h unauthenticated, shared per IP) and offline must not
-                // hide the last known-good release: fall back to the ETag-cached body.
+                // Offline and rate limits retain only the last body that passed JSON and channel validation.
                 val cached = gitHub.cachedRelease(app.owner, app.repo, tag)
                 if (cached != null) {
                     parseCached(cached, channel)
@@ -88,17 +96,12 @@ class UpdateChecker(
         }
         val fingerprint = UpdateDecision.candidateFingerprint(release, selection.apk.id)
         settings.setLastCheckAt(app.repo, System.currentTimeMillis())
-        // Pre-download gate: the tag-derived versionCode (null for the `snapshot` tag,
-        // where only the fingerprint rule applies) decides whether the candidate is even
-        // worth offering. The authoritative comparison still uses the APK's own
-        // versionCode in [UpdatePipeline.downloadVerifyAndStage].
+        // Tags are hints only. A new fingerprint reaches the archive check even when its tag
+        // is not newer, so a malformed release tag cannot hide an archive-newer valid update.
         val candidateVersionCode = UpdateDecision.versionCodeFromTag(release.tag)
-        // A stable candidate over an installed snapshot is the channel switch back to
-        // Stable: it stays visible even though its versionCode is lower, but is classified
-        // as MANUAL ACTION ONLY so no automatic uninstall can erase app data.
         val requiresUninstall = candidateVersionCode != null &&
-            UpdateDecision.isDowngradeInstall(installed?.versionCode, candidateVersionCode)
-        when (UpdateDecision.shouldOffer(installed?.versionCode, settings.lastOfferedFingerprint(app.repo), fingerprint, candidateVersionCode)) {
+            UpdateDecision.isDowngradeInstall(installed?.versionCode, candidateVersionCode, installed?.versionName)
+        when (UpdateDecision.shouldOffer(installed?.versionCode, settings.lastOfferedFingerprint(app.repo), fingerprint, candidateVersionCode, installed?.versionName)) {
             UpdateDecision.Offer.SKIP_UNCHANGED -> CheckOutcome.Unchanged(release, fingerprint)
             UpdateDecision.Offer.NO_UPDATE -> CheckOutcome.UpToDate(release)
             UpdateDecision.Offer.YES -> if (installed == null) {
@@ -127,11 +130,12 @@ sealed interface PipelineResult {
     data class Failed(val message: String) : PipelineResult
 }
 
-/**
- * Downloads the selected APK, verifies it end-to-end (checksum, package id, signer,
- * minSdk, versionCode) and — when it is a genuine update — stages it for the system
- * installer. Never installs silently.
- */
+sealed interface PendingRecovery {
+    data class Success(val repo: String, val installedVersionCode: Long) : PendingRecovery
+    data class Retry(val repo: String, val message: String) : PendingRecovery
+}
+
+/** Downloads, verifies and stages verified APKs; only confirmed installs become unchanged. */
 class UpdatePipeline(
     private val context: android.content.Context,
     private val gitHub: GitHubClient,
@@ -145,76 +149,154 @@ class UpdatePipeline(
         release: ReleaseInfo,
         selection: ApkSelector.Selection,
         onProgress: (Long, Long) -> Unit,
+    ): PipelineResult = downloadVerifyAndStageIfCurrent(app, release, selection, { true }, onProgress)
+
+    /** A superseded UI operation may finish I/O, but cannot publish stale pending metadata. */
+    suspend fun downloadVerifyAndStageIfCurrent(
+        app: ApprovedApp,
+        release: ReleaseInfo,
+        selection: ApkSelector.Selection,
+        isCurrent: () -> Boolean,
+        onProgress: (Long, Long) -> Unit,
     ): PipelineResult = withContext(Dispatchers.IO) {
-        val cacheDir = File(context.cacheDir, "apks").apply { mkdirs() }
+        repositoryLocks.getOrPut(app.repo) { Mutex() }.withLock {
+            var operationDirectory: File? = null
+            try {
+                if (!isCurrent()) return@withLock PipelineResult.Failed("operation superseded")
+                val repositoryDirectory = File(File(context.cacheDir, "apks"), app.repo)
+                val operation = File(repositoryDirectory, ".operation-${UUID.randomUUID()}")
+                if (!operation.mkdirs()) return@withLock PipelineResult.Failed("could not create staging directory")
+                operationDirectory = operation
 
-        // 1. Fetch the checksum manifest and resolve the expected digest for our APK.
-        val checksumsFile = File(cacheDir, "${app.repo}-SHA256SUMS")
-        gitHub.download(selection.checksumsAsset.downloadUrl, checksumsFile) { _, _ -> }
-            .getOrElse { return@withContext PipelineResult.Failed("could not download SHA256SUMS: ${it.message}") }
-        val expectedSha256 = ApkSelector.expectedSha256(checksumsFile.readText(), selection.apk.name)
-            ?: return@withContext PipelineResult.Failed("SHA256SUMS has no entry for ${selection.apk.name}")
+                val checksumsFile = File(operation, "SHA256SUMS")
+                gitHub.downloadBounded(
+                    selection.checksumsAsset.downloadUrl,
+                    checksumsFile,
+                    selection.checksumsAsset.size,
+                    GitHubClient.MAX_CHECKSUM_BYTES,
+                ) { _, _ -> }.getOrElse {
+                    return@withLock PipelineResult.Failed("could not download SHA256SUMS: ${it.message}")
+                }
+                val expectedSha256 = ApkSelector.expectedSha256(checksumsFile.readText(), selection.apk.name)
+                    ?: return@withLock PipelineResult.Failed("SHA256SUMS has no entry for ${selection.apk.name}")
 
-        // 2. Download the APK with progress.
-        val apkFile = File(cacheDir, selection.apk.name)
-        gitHub.download(selection.apk.downloadUrl, apkFile, onProgress)
-            .getOrElse { return@withContext PipelineResult.Failed("download failed: ${it.message}") }
+                val downloadedApk = File(operation, selection.apk.name)
+                gitHub.downloadBounded(
+                    selection.apk.downloadUrl,
+                    downloadedApk,
+                    selection.apk.size,
+                    GitHubClient.DEFAULT_MAX_DOWNLOAD_BYTES,
+                    onProgress,
+                ).getOrElse { return@withLock PipelineResult.Failed("download failed: ${it.message}") }
 
-        // 3. Integrity: SHA-256 of the file must match the manifest entry.
-        val actualSha256 = Checksums.sha256Hex(apkFile)
+                val actualSha256 = Checksums.sha256Hex(downloadedApk)
+                val meta = archiveReader.read(downloadedApk)
+                    ?: return@withLock PipelineResult.Failed("could not read APK archive")
+                ApkVerifier.verify(
+                    app = app,
+                    meta = meta,
+                    actualSha256 = actualSha256,
+                    expectedSha256 = expectedSha256,
+                    deviceSdkInt = DeviceInfo.sdkInt,
+                    deviceAbis = DeviceInfo.supportedAbis,
+                ).getOrElse { return@withLock PipelineResult.Failed(it.message ?: "verification failed") }
 
-        // 4. Archive metadata: package id, versionCode, minSdk, signer certificate.
-        val meta = archiveReader.read(apkFile)
-            ?: return@withContext PipelineResult.Failed("could not read APK archive")
+                val installed = installedApps.get(app.packageId)
+                val stableRelease = UpdateDecision.versionCodeFromTag(release.tag) != null
+                when (UpdateDecision.afterDownload(installed?.versionCode, meta.versionCode, stableRelease, installed?.versionName)) {
+                    UpdateDecision.Install.NO_UPDATE -> PipelineResult.NoUpdate(
+                        meta.versionCode,
+                        installed?.versionCode ?: meta.versionCode,
+                    )
 
-        ApkVerifier.verify(
-            app = app,
-            meta = meta,
-            actualSha256 = actualSha256,
-            expectedSha256 = expectedSha256,
-            deviceSdkInt = DeviceInfo.sdkInt,
-            deviceAbis = DeviceInfo.supportedAbis,
-        ).getOrElse { return@withContext PipelineResult.Failed(it.message ?: "verification failed") }
+                    UpdateDecision.Install.MANUAL_ACTION_REQUIRED ->
+                        PipelineResult.ManualActionRequired(meta.versionCode)
 
-        // 5. Version gate: normal upgrades proceed; Snapshot→Stable downgrades stay manual.
-        val installed = installedApps.get(app.packageId)
-        val stableRelease = UpdateDecision.versionCodeFromTag(release.tag) != null
-        when (UpdateDecision.afterDownload(installed?.versionCode, meta.versionCode, stableRelease)) {
-            UpdateDecision.Install.NO_UPDATE -> PipelineResult.NoUpdate(meta.versionCode, installed!!.versionCode)
-            UpdateDecision.Install.MANUAL_ACTION_REQUIRED -> PipelineResult.ManualActionRequired(meta.versionCode)
-            UpdateDecision.Install.PROCEED -> {
-                settings.pendingInstall = SettingsRepository.PendingInstall(
-                    repo = app.repo,
-                    expectedVersionCode = meta.versionCode,
-                    apkFileName = apkFile.name,
-                )
-                PipelineResult.ReadyToInstall(apkFile, meta.versionCode)
+                    UpdateDecision.Install.PROCEED -> {
+                        if (!isCurrent()) return@withLock PipelineResult.Failed("operation superseded")
+                        val stagedApk = File(repositoryDirectory, selection.apk.name)
+                        Files.move(
+                            downloadedApk.toPath(),
+                            stagedApk.toPath(),
+                            StandardCopyOption.ATOMIC_MOVE,
+                            StandardCopyOption.REPLACE_EXISTING,
+                        )
+                        val pending = SettingsRepository.PendingInstall(
+                            repo = app.repo,
+                            expectedVersionCode = meta.versionCode,
+                            apkFileName = stagedApk.name,
+                            fingerprint = UpdateDecision.candidateFingerprint(release, selection.apk.id),
+                        )
+                        if (!settings.savePendingInstall(pending)) {
+                            return@withLock PipelineResult.Failed("could not persist staged install")
+                        }
+                        PipelineResult.ReadyToInstall(stagedApk, meta.versionCode)
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                PipelineResult.Failed("staging failed: ${error.message ?: error::class.simpleName}")
+            } finally {
+                operationDirectory?.deleteRecursively()
             }
         }
     }
 
-    /** Hands a verified APK to the system installer (user approves in the system UI). */
-    fun requestInstall(app: ApprovedApp, apkFile: File, requestCode: Int): Result<Unit> {
-        settings.pendingInstall = SettingsRepository.PendingInstall(
-            repo = app.repo,
-            expectedVersionCode = settings.pendingInstall?.expectedVersionCode ?: -1L,
-            apkFileName = apkFile.name,
-        )
-        return installer.install(apkFile, app.displayName, requestCode)
+    /** Abandons a superseded system session without uninstalling or deleting application data. */
+    fun abandonPendingInstall(repo: String) {
+        val pending = settings.pendingInstall(repo) ?: return
+        if (pending.sessionId >= 0) installer.abandonSession(pending.sessionId)
+        settings.clearPendingInstall(repo)
     }
 
-    /**
-     * Reconciles a pending install after a process restart (e.g. self-update): if the
-     * expected versionCode is now installed, the update succeeded and the marker clears.
-     */
-    fun reconcilePendingInstall(): Pair<String, Long>? {
-        val pending = settings.pendingInstall ?: return null
-        val installed = installedApps.get(com.patbaumgartner.android.myapps.domain.trust.TrustRegistry.findByRepo(pending.repo)?.packageId ?: return null)
-        return if (installed != null && installed.versionCode >= pending.expectedVersionCode) {
-            settings.pendingInstall = null
-            pending.repo to installed.versionCode
-        } else {
-            null
+    /** Persists request/session identity before commit and retains failures for a visible retry. */
+    fun requestInstall(app: ApprovedApp, apkFile: File, requestCode: Int): Result<Unit> {
+        val staged = settings.pendingInstall(app.repo)
+        if (staged == null || staged.apkFileName != apkFile.name) {
+            return Result.failure(IllegalStateException("verified staged APK is missing"))
         }
+        if (staged.sessionId >= 0) installer.abandonSession(staged.sessionId)
+        val pending = staged.copy(requestCode = requestCode, sessionId = -1, failureMessage = null)
+        if (!settings.savePendingInstall(pending)) {
+            return Result.failure(IllegalStateException("could not persist install request"))
+        }
+        return installer.install(apkFile, app.displayName, requestCode) { sessionId ->
+            check(settings.updatePendingSession(app.repo, requestCode, sessionId)) {
+                "could not persist install session"
+            }
+        }.onFailure { settings.recordPendingFailure(app.repo, it.message) }
+    }
+
+    /** Successful versions reconcile; every other old session is abandoned and offered again. */
+    fun reconcilePendingInstalls(): List<PendingRecovery> = settings.pendingInstalls().map { pending ->
+        val app = TrustRegistry.findByRepo(pending.repo)
+        val installed = app?.let { installedApps.get(it.packageId) }
+        if (app != null && installed != null && pending.expectedVersionCode > 0 &&
+            installed.versionCode >= pending.expectedVersionCode &&
+            ApkVerifier.isTrustedSigner(app, installed.signerCertSha256)
+        ) {
+            if (pending.fingerprint.isNotEmpty()) settings.setLastOfferedFingerprint(app.repo, pending.fingerprint)
+            settings.clearPendingInstall(app.repo, pending.sessionId.takeIf { it >= 0 })
+            PendingRecovery.Success(app.repo, installed.versionCode)
+        } else {
+            if (pending.sessionId >= 0) installer.abandonSession(pending.sessionId)
+            settings.clearPendingInstall(pending.repo)
+            PendingRecovery.Retry(
+                pending.repo,
+                pending.failureMessage?.let { "$it. Retry the install." }
+                    ?: "Previous install did not complete. Retry the install.",
+            )
+        }
+    }
+
+    /** Compatibility with the former single-record recovery API. */
+    fun reconcilePendingInstall(): Pair<String, Long>? = reconcilePendingInstalls()
+        .filterIsInstance<PendingRecovery.Success>()
+        .firstOrNull()
+        ?.let { it.repo to it.installedVersionCode }
+
+    companion object {
+        private val repositoryLocks = ConcurrentHashMap<String, Mutex>()
     }
 }

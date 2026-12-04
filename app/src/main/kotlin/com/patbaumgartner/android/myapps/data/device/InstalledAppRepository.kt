@@ -15,15 +15,15 @@ data class InstalledApp(
     val signerCertSha256: String,
 )
 
-class InstalledAppRepository(private val context: Context) {
+open class InstalledAppRepository(private val context: Context) {
 
     private val pm: PackageManager get() = context.packageManager
 
-    fun get(packageId: String): InstalledApp? = runCatching {
+    open fun get(packageId: String): InstalledApp? = runCatching {
         val info = if (android.os.Build.VERSION.SDK_INT >= 33) {
-            pm.getPackageInfo(packageId, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
+            pm.getPackageInfo(packageId, PackageManager.PackageInfoFlags.of(signingFlags(android.os.Build.VERSION.SDK_INT).toLong()))
         } else {
-            @Suppress("DEPRECATION") pm.getPackageInfo(packageId, PackageManager.GET_SIGNING_CERTIFICATES)
+            @Suppress("DEPRECATION") pm.getPackageInfo(packageId, signingFlags(android.os.Build.VERSION.SDK_INT))
         }
         InstalledApp(
             packageId = info.packageName,
@@ -45,6 +45,10 @@ class InstalledAppRepository(private val context: Context) {
     }.getOrDefault(packageId)
 
     companion object {
+        @Suppress("DEPRECATION")
+        internal fun signingFlags(sdkInt: Int): Int =
+            if (sdkInt >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+
         fun packageInfoVersionCode(info: PackageInfo): Long =
             if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
 
@@ -67,16 +71,21 @@ class InstalledAppRepository(private val context: Context) {
  * Reads [ApkMetadata] from a downloaded APK file without installing it, using
  * PackageManager's archive inspection.
  */
-class ApkArchiveReader(private val context: Context) {
+open class ApkArchiveReader(private val context: Context) {
 
-    fun read(apkFile: java.io.File): ApkMetadata? = runCatching {
+    open fun read(apkFile: java.io.File): ApkMetadata? = runCatching {
         val pm = context.packageManager
         val info = if (android.os.Build.VERSION.SDK_INT >= 33) {
-            val flags = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+            val flags = PackageManager.PackageInfoFlags.of(
+                InstalledAppRepository.signingFlags(android.os.Build.VERSION.SDK_INT).toLong(),
+            )
             pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
         } else {
             @Suppress("DEPRECATION")
-            pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+            pm.getPackageArchiveInfo(
+                apkFile.absolutePath,
+                InstalledAppRepository.signingFlags(android.os.Build.VERSION.SDK_INT),
+            )
         } ?: return@runCatching null
         val appInfo = info.applicationInfo ?: return@runCatching null
         appInfo.sourceDir = apkFile.absolutePath

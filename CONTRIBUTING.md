@@ -96,7 +96,11 @@ rotate the key, generate a keystore with `keytool` and upload it with
 `gh secret set` — **never commit keystore material**. Keep one backup of the
 keystore outside the repository (password manager / HSM); losing it means
 updates can no longer be signed with the same key, and users would have to
-uninstall and reinstall.
+uninstall and reinstall. Rotation requires a two-stage rollout: first publish an
+updater signed with the old key whose `TrustRegistry` accepts both old and new
+fingerprints, then switch later releases to the new key only after that updater
+has rolled out. Never add a future fingerprint in the same release that first
+uses it; older registries cannot verify that signer.
 
 For local signed builds, either export `SR_KEYSTORE_FILE`,
 `SR_KEYSTORE_PASSWORD`, `SR_KEY_ALIAS`, and `SR_KEY_PASSWORD`, or create a

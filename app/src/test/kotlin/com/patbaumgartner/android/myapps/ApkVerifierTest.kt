@@ -8,6 +8,7 @@ import com.patbaumgartner.android.myapps.domain.verify.Checksums
 import com.patbaumgartner.android.myapps.domain.verify.VerifyException
 import com.patbaumgartner.android.myapps.domain.verify.VerifyFailure
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,6 +67,17 @@ class ApkVerifierTest {
         val meta = goodMeta.copy(signerCertSha256 = historical)
         val result = ApkVerifier.verify(app, meta, sha, sha, 35, listOf("arm64-v8a"))
         assertTrue("signing rotation must not force an uninstall", result.isSuccess)
+    }
+
+    @Test
+    fun `older registry rejects future signer while dual fingerprint registry accepts rotation`() {
+        val oldRegistry = app.copy(signerCertSha256 = listOf(trusted))
+
+        assertFalse(ApkVerifier.isTrustedSigner(oldRegistry, historical))
+        assertTrue(ApkVerifier.isTrustedSigner(app, trusted))
+        assertTrue(ApkVerifier.isTrustedSigner(app, historical))
+        assertTrue(ApkVerifier.verify(oldRegistry, goodMeta, sha, sha, 35, listOf("arm64-v8a")).isSuccess)
+        assertTrue(ApkVerifier.verify(app, goodMeta.copy(signerCertSha256 = historical), sha, sha, 35, listOf("arm64-v8a")).isSuccess)
     }
 
     @Test

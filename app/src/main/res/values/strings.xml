@@ -12,6 +12,8 @@
 
     <string name="action_install">Install</string>
     <string name="action_update">Update</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_verify_apk">Check verified APK</string>
     <string name="action_check_now">Check now</string>
     <string name="action_back">Back</string>
     <string name="action_close">Close</string>
@@ -29,7 +31,9 @@
     <string name="status_failed">Failed</string>
     <string name="status_installing">Waiting for your approval…</string>
     <string name="status_manual_action">Manual action only</string>
+    <string name="update_self_success">Updated to the latest version.</string>
     <string name="update_reinstall_hint">Manual action only: Android cannot install an older stable version over a snapshot. Export or back up app data where available before manually uninstalling the snapshot. Uninstalling erases app data, including decks, presets, credentials, and settings. Then verify the stable APK against SHA256SUMS and install it from the app\'s Releases page.</string>
+    <string name="signature_conflict_hint">Signature conflict: the installed app signer is not in myApps\' trusted lineage, so automatic update is blocked. Verify where the installed app came from. Manual action is required; export or back up app data first because manually uninstalling and reinstalling erases app data.</string>
 
     <string name="download_progress">%1$d / %2$d MB</string>
 

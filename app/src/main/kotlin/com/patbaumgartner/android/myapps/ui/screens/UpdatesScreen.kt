@@ -36,6 +36,7 @@ fun UpdatesScreen(
     apps: StateFlow<Map<String, AppUiState>>,
     onRefresh: () -> Unit,
     onInstall: (String) -> Unit,
+    onVerifyManual: (String) -> Unit = onInstall,
     onOpenDetails: (String) -> Unit,
 ) {
     val snapshot by apps.collectAsState()
@@ -43,7 +44,9 @@ fun UpdatesScreen(
     val actionable = snapshot.values.filter {
         it.status == AppStatus.UPDATE_AVAILABLE ||
             it.status == AppStatus.NOT_INSTALLED ||
-            it.status == AppStatus.MANUAL_ACTION_REQUIRED
+            it.status == AppStatus.MANUAL_ACTION_REQUIRED ||
+            it.status == AppStatus.INSTALL_FAILED ||
+            it.status == AppStatus.SIGNATURE_CONFLICT
     }.sortedBy { it.app.displayName }
     PullToRefreshBox(isRefreshing = refreshing, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -82,6 +85,17 @@ fun UpdatesScreen(
                                 )
                             }
                             if (state.status == AppStatus.MANUAL_ACTION_REQUIRED) {
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        stringResource(R.string.status_manual_action),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                    Button(onClick = { onVerifyManual(state.app.repo) }) {
+                                        Text(stringResource(R.string.action_verify_apk))
+                                    }
+                                }
+                            } else if (state.status == AppStatus.SIGNATURE_CONFLICT) {
                                 Text(
                                     stringResource(R.string.status_manual_action),
                                     style = MaterialTheme.typography.labelLarge,
@@ -93,10 +107,10 @@ fun UpdatesScreen(
                                     enabled = state.status != AppStatus.DOWNLOADING && state.status != AppStatus.INSTALLING,
                                 ) {
                                     Text(
-                                        if (state.status == AppStatus.NOT_INSTALLED) {
-                                            stringResource(R.string.action_install)
-                                        } else {
-                                            stringResource(R.string.action_update)
+                                        when (state.status) {
+                                            AppStatus.NOT_INSTALLED -> stringResource(R.string.action_install)
+                                            AppStatus.INSTALL_FAILED -> stringResource(R.string.action_retry)
+                                            else -> stringResource(R.string.action_update)
                                         },
                                     )
                                 }

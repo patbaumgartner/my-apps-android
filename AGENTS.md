@@ -67,25 +67,33 @@ run via `connectedDebugAndroidTest` in CI).
   must all pass before `PackageInstaller` is invoked. No silent installs.
 - Never infer a signer fingerprint from release notes; take it from the sibling
   repository's ADR and confirm with `apksigner verify --print-certs`.
+- Signing rotation is two-stage: first ship an updater signed with the old key
+  whose registry trusts both old and new fingerprints, then switch release signing
+  only after that updater has rolled out. An older registry cannot trust a future
+  fingerprint; never introduce a new signer in the same release that adds it.
 - Every `TrustRegistry` packageId must also be declared in the `<queries>` block of
   `app/src/main/AndroidManifest.xml`: on API 30+ package visibility is filtered, so
   without it the installed sibling apps cannot be seen and show as "Not installed"
   (the app always sees itself, which masks the bug for myApps). `TrustRegistryTest`
   enforces the sync — update both in the same commit when approving a new app.
 - Updates are decided by APK `versionCode` only — never downgrade automatically,
-  never re-offer an unchanged snapshot (see `UpdateDecision`). Before downloading,
-  a candidate whose tag-derived versionCode (`UpdateDecision.versionCodeFromTag`;
-  `null` for the `snapshot` tag, where only the fingerprint rule applies) is not
-  newer than the installed one is rejected with `Offer.NO_UPDATE`. The exception is
-  a stable (`vX.Y.Z`) candidate while a snapshot is installed: Snapshot→Stable
-  remains visible as **Manual action only**, never as an ordinary update. Android
-  has no supported data-preserving in-place downgrade, so the app must never call
-  `PackageInstaller.uninstall`. The UI warns that a manual uninstall erases app
-  data (decks, presets, credentials/settings) and tells users to export/back up
-  where available before installing a verified stable APK. Normal verified
-  upgrades still use `PackageInstaller`. `SNAPSHOT_VERSION_CODE_BASE` in
-  `UpdateDecision.kt` and the `2000000000` literal in
-  `.github/workflows/release.yml` must stay in sync —
+  and never re-offer an unchanged snapshot whose install actually succeeded. Tags
+  are only pre-download hints: a new fingerprint is offered even when its
+  tag-derived versionCode is not newer, so a misleading tag cannot hide an
+  archive-newer update. `UpdateDecision.afterDownload` is authoritative and
+  rejects actual downgrades. The exception is a stable (`vX.Y.Z`) candidate while
+  a snapshot is installed: Snapshot→Stable remains visible as **Manual action
+  only**, never as an ordinary update. `versionCodeFromTag` rejects malformed or
+  overflowing values, minor/patch components above 99, and every value at or above
+  `SNAPSHOT_VERSION_CODE_BASE`; the `snapshot` tag has no derived code and uses the
+  fingerprint rule. Installed-channel detection uses `versionName` when present, so a
+  stable/debug build with a high versionCode is not mistaken for a snapshot. Android has no supported data-preserving in-place downgrade,
+  so the app must never call `PackageInstaller.uninstall`. The UI warns that a
+  manual uninstall erases app data (decks, presets, credentials/settings) and
+  tells users to export/back up where available before installing a verified
+  stable APK. Normal verified upgrades still use `PackageInstaller`.
+  `SNAPSHOT_VERSION_CODE_BASE` in `UpdateDecision.kt` and the `2000000000` literal
+  in `.github/workflows/release.yml` must stay in sync —
   `scripts/check-snapshot-base.mjs` enforces it in CI.
 
 ## Releases
