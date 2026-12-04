@@ -45,6 +45,7 @@ fun AppDetailsScreen(
     state: AppUiState?,
     canInstallUnknown: StateFlow<Boolean>,
     onInstall: () -> Unit,
+    onVerifyManual: () -> Unit = onInstall,
     onChannel: (Channel) -> Unit,
     onRefresh: () -> Unit,
     onNavigateUp: () -> Unit,
@@ -141,6 +142,17 @@ fun AppDetailsScreen(
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (state.status == AppStatus.MANUAL_ACTION_REQUIRED) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            stringResource(R.string.status_manual_action),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        androidx.compose.material3.OutlinedButton(onClick = onVerifyManual, enabled = canInstall) {
+                            Text(stringResource(R.string.action_verify_apk))
+                        }
+                    }
+                } else if (state.status == AppStatus.SIGNATURE_CONFLICT) {
                     Text(
                         stringResource(R.string.status_manual_action),
                         style = MaterialTheme.typography.labelLarge,
@@ -150,14 +162,15 @@ fun AppDetailsScreen(
                 } else {
                     Button(
                         onClick = onInstall,
-                        enabled = (state.status == AppStatus.UPDATE_AVAILABLE || state.status == AppStatus.NOT_INSTALLED) &&
-                            canInstall,
+                        enabled = (state.status == AppStatus.UPDATE_AVAILABLE ||
+                            state.status == AppStatus.NOT_INSTALLED ||
+                            state.status == AppStatus.INSTALL_FAILED) && canInstall,
                     ) {
                         Text(
-                            if (state.status == AppStatus.NOT_INSTALLED) {
-                                stringResource(R.string.action_install)
-                            } else {
-                                stringResource(R.string.action_update)
+                            when (state.status) {
+                                AppStatus.NOT_INSTALLED -> stringResource(R.string.action_install)
+                                AppStatus.INSTALL_FAILED -> stringResource(R.string.action_retry)
+                                else -> stringResource(R.string.action_update)
                             },
                         )
                     }

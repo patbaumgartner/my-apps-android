@@ -35,20 +35,27 @@ app/src/main/kotlin/com/patbaumgartner/android/myapps/
 
 1. **Check** — `UpdateChecker` reads the per-app channel from settings, fetches
    the release (ETag-cached), parses it (`ReleaseParser`), selects the APK
-   (`ApkSelector`), computes a candidate fingerprint and tag-derived versionCode,
-   and asks `UpdateDecision` whether to offer. A candidate not newer than the
-   installed versionCode is never offered (`Offer.NO_UPDATE`). Snapshot→Stable
-   is the exception: it remains visible as **Manual action only**, with no
-   automatic downgrade or uninstall.
-2. **Download** — for normal upgrades, `GitHubClient.download` streams the
-   selected APK over HTTPS only, with progress callbacks.
+   (`ApkSelector`), computes a candidate fingerprint and optional tag-derived
+   versionCode, and asks `UpdateDecision` whether to offer. A new fingerprint is
+   offered even if its tag looks older; the archive check is authoritative and
+   prevents downgrades. Snapshot→Stable remains visible as **Manual action only**,
+   with no automatic downgrade or uninstall. Installed signer conflicts are
+   surfaced separately as manual action instead of an update or retry loop.
+2. **Download** — `GitHubClient.downloadBounded` streams the APK and SHA256SUMS
+   over HTTPS with declared/actual byte-count validation, hard size limits and
+   partial-file cleanup. Per-operation directories and atomic renames publish only
+   complete downloads; per-repository namespaces and mutexes isolate staging.
 3. **Verify** — `ApkArchiveReader` reads package ID / versionCode / minSdk /
    signer from the APK archive; `Checksums` hashes the file; `ApkVerifier`
    compares everything against `TrustRegistry` + `SHA256SUMS`. Any failure aborts
    the install with a clear message.
 4. **Install** — for normal upgrades, `InstallRepository` hands the verified APK
-   to `PackageInstaller`; the user approves and `InstallResultReceiver` records
-   the outcome. A Snapshot→Stable downgrade instead returns
+   to `PackageInstaller`; request code and session id are persisted per repository
+   before commit and validated by `InstallResultReceiver`. Only an observed,
+   trusted installed version records the candidate as unchanged. Waiting and
+   failed sessions survive for reconciliation; stale sessions are abandoned on
+   restart and failed/cancelled candidates keep a visible retry action. A
+   Snapshot→Stable downgrade instead returns
    `ManualActionRequired`, leaves the app installed, and shows export/backup and
    data-erasure guidance. There is no uninstall API or receiver in the app.
 

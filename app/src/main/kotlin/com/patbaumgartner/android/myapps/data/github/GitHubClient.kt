@@ -1,13 +1,18 @@
 package com.patbaumgartner.android.myapps.data.github
 
+import com.patbaumgartner.android.myapps.domain.github.ReleaseParser
+import com.patbaumgartner.android.myapps.domain.model.Channel
 import com.patbaumgartner.android.myapps.domain.model.GhAsset
 import com.patbaumgartner.android.myapps.domain.model.GhRelease
 import com.patbaumgartner.android.myapps.domain.model.GhRepo
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 sealed interface GitHubResult<out T> {
     data class Ok<T>(val value: T, val etag: String?) : GitHubResult<T>
@@ -27,6 +32,9 @@ class GitHubClient(
     private val etagStore: EtagStore,
     private val connectTimeoutMs: Int = 15_000,
     private val readTimeoutMs: Int = 20_000,
+    private val connectionFactory: (String) -> HttpURLConnection = {
+        URL(it).openConnection() as HttpURLConnection
+    },
 ) {
     interface EtagStore {
         fun etagFor(path: String): String?
@@ -49,10 +57,14 @@ class GitHubClient(
         }
 
     fun latestRelease(owner: String, repo: String): GitHubResult<GhRelease> =
-        getJson("/repos/$owner/$repo/releases/latest", cacheKey(owner, repo, null), ::parseRelease)
+        getJson("/repos/$owner/$repo/releases/latest", cacheKey(owner, repo, null)) { body ->
+            parseRelease(body).also { ReleaseParser.parse(it, Channel.STABLE).getOrThrow() }
+        }
 
     fun releaseByTag(owner: String, repo: String, tag: String): GitHubResult<GhRelease> =
-        getJson("/repos/$owner/$repo/releases/tags/$tag", cacheKey(owner, repo, tag), ::parseRelease)
+        getJson("/repos/$owner/$repo/releases/tags/$tag", cacheKey(owner, repo, tag)) { body ->
+            parseRelease(body).also { ReleaseParser.parse(it, Channel.SNAPSHOT).getOrThrow() }
+        }
 
     /**
      * Last successfully fetched release JSON for [owner]/[repo] ([tag] = null means the
@@ -89,69 +101,120 @@ class GitHubClient(
     }
 
     /** Streams [url] into [destination], reporting progress. Never follows non-HTTPS URLs. */
-    fun download(url: String, destination: java.io.File, onProgress: (Long, Long) -> Unit): Result<Long> = runCatching {
-        require(url.startsWith("https://")) { "refusing non-HTTPS download: $url" }
-        val connection = open(url)
-        connection.connectTimeout = connectTimeoutMs
-        connection.readTimeout = readTimeoutMs
-        connection.instanceFollowRedirects = true
-        connection.connect()
-        val code = connection.responseCode
-        if (code !in 200..299) throw IOException("HTTP $code downloading $url")
-        val total = connection.contentLengthLong
-        destination.parentFile?.mkdirs()
-        destination.outputStream().use { out ->
-            connection.inputStream.use { input ->
-                val buffer = ByteArray(256 * 1024)
-                var written = 0L
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read == -1) break
-                    out.write(buffer, 0, read)
-                    written += read
-                    onProgress(written, total)
-                }
-                return@runCatching written
+    fun download(url: String, destination: java.io.File, onProgress: (Long, Long) -> Unit): Result<Long> =
+        downloadBounded(url, destination, null, DEFAULT_MAX_DOWNLOAD_BYTES, onProgress)
+
+    /** Bounded variant that also validates the release asset's declared byte count. */
+    fun downloadBounded(
+        url: String,
+        destination: File,
+        declaredSize: Long?,
+        maxSizeBytes: Long,
+        onProgress: (Long, Long) -> Unit,
+    ): Result<Long> {
+        var connection: HttpURLConnection? = null
+        var partial: File? = null
+        return runCatching {
+            require(url.startsWith("https://")) { "refusing non-HTTPS download: $url" }
+            require(maxSizeBytes >= 0) { "negative download limit" }
+            require(declaredSize == null || declaredSize >= 0) { "negative declared download size" }
+            require(declaredSize == null || declaredSize <= maxSizeBytes) { "download exceeds size limit" }
+
+            val activeConnection = open(url)
+            connection = activeConnection
+            activeConnection.connectTimeout = connectTimeoutMs
+            activeConnection.readTimeout = readTimeoutMs
+            activeConnection.instanceFollowRedirects = true
+            activeConnection.connect()
+            val code = activeConnection.responseCode
+            if (code !in 200..299) throw IOException("HTTP $code downloading $url")
+            val contentLength = activeConnection.contentLengthLong
+            if (contentLength > maxSizeBytes) throw IOException("download exceeds size limit")
+            if (declaredSize != null && contentLength >= 0 && contentLength != declaredSize) {
+                throw IOException("download size differs from release asset")
             }
+
+            val parent = destination.absoluteFile.parentFile
+                ?: throw IOException("download has no parent directory")
+            if (!parent.isDirectory && !parent.mkdirs()) throw IOException("could not create download directory")
+            val temporary = File.createTempFile(".download-", ".part", parent)
+            partial = temporary
+            val written = temporary.outputStream().use { out ->
+                activeConnection.inputStream.use { input ->
+                    val buffer = ByteArray(256 * 1024)
+                    var count = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        if (read.toLong() > maxSizeBytes - count ||
+                            (declaredSize != null && read.toLong() > declaredSize - count)
+                        ) {
+                            throw IOException("download exceeds expected size")
+                        }
+                        out.write(buffer, 0, read)
+                        count += read
+                        onProgress(count, contentLength.takeIf { it >= 0 } ?: declaredSize ?: -1L)
+                    }
+                    count
+                }
+            }
+            if (declaredSize != null && written != declaredSize) {
+                throw IOException("download size differs from release asset")
+            }
+            Files.move(
+                temporary.toPath(),
+                destination.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+            partial = null
+            written
+        }.also {
+            partial?.delete()
+            connection?.disconnect()
         }
     }
 
-    private fun <T> getJson(path: String, cacheKey: String, decode: (String) -> T): GitHubResult<T> =
-        runCatching {
-            val url = API_BASE + path
-            val connection = open(url)
-            connection.connectTimeout = connectTimeoutMs
-            connection.readTimeout = readTimeoutMs
-            etagStore.etagFor(cacheKey)?.let { connection.setRequestProperty("If-None-Match", it) }
-            connection.connect()
-            when (val code = connection.responseCode) {
+    private fun <T> getJson(path: String, cacheKey: String, decode: (String) -> T): GitHubResult<T> {
+        var connection: HttpURLConnection? = null
+        return runCatching {
+            val activeConnection = open(API_BASE + path)
+            connection = activeConnection
+            activeConnection.connectTimeout = connectTimeoutMs
+            activeConnection.readTimeout = readTimeoutMs
+            etagStore.etagFor(cacheKey)?.let { activeConnection.setRequestProperty("If-None-Match", it) }
+            activeConnection.connect()
+            when (val code = activeConnection.responseCode) {
                 HttpURLConnection.HTTP_NOT_MODIFIED -> {
                     etagStore.cachedBody(cacheKey)?.let { GitHubResult.NotModified(it) }
                         ?: GitHubResult.HttpError(code, rateLimited = false)
                 }
 
                 403, 429 -> {
-                    val remaining = connection.getHeaderField("X-RateLimit-Remaining")
+                    val remaining = activeConnection.getHeaderField("X-RateLimit-Remaining")
                     GitHubResult.HttpError(code, rateLimited = remaining == "0")
                 }
 
                 404 -> GitHubResult.HttpError(code, rateLimited = false)
                 in 200..299 -> {
-                    val body = connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-                    val etag = connection.getHeaderField("ETag")
+                    val body = activeConnection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+                    val decoded = decode(body)
+                    val etag = activeConnection.getHeaderField("ETag")
                     etagStore.save(cacheKey, etag, body)
-                    GitHubResult.Ok(decode(body), etag)
+                    GitHubResult.Ok(decoded, etag)
                 }
 
                 else -> GitHubResult.HttpError(code, rateLimited = false)
-            }.also { connection.disconnect() }
+            }
         }.getOrElse { GitHubResult.NetworkError(it.message ?: "network error") }
+            .also { connection?.disconnect() }
+    }
 
     private fun cacheKey(owner: String, repo: String, tag: String?): String =
         if (tag == null) "$owner/$repo/latest" else "$owner/$repo/$tag"
 
     private fun open(url: String): HttpURLConnection =
-        (URL(url).openConnection() as HttpURLConnection).apply {
+        connectionFactory(url).apply {
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
             setRequestProperty("User-Agent", "myApps-android")
@@ -159,5 +222,7 @@ class GitHubClient(
 
     companion object {
         const val API_BASE = "https://api.github.com"
+        const val DEFAULT_MAX_DOWNLOAD_BYTES = 512L * 1024L * 1024L
+        const val MAX_CHECKSUM_BYTES = 1024L * 1024L
     }
 }

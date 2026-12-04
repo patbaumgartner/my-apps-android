@@ -26,15 +26,16 @@ class UpdateDecisionTest {
     }
 
     @Test
-    fun `candidate with equal versionCode is not offered when installed`() {
-        assertEquals(UpdateDecision.Offer.NO_UPDATE, UpdateDecision.shouldOffer(10203, "fp-old", "fp-new", 10203))
-        // Even the same fingerprint: an already-installed versionCode is never re-offered.
+    fun `equal tag versionCode only skips the previously installed fingerprint`() {
+        // A new fingerprint must reach the authoritative archive check: its APK may be newer.
+        assertEquals(UpdateDecision.Offer.YES, UpdateDecision.shouldOffer(10203, "fp-old", "fp-new", 10203))
         assertEquals(UpdateDecision.Offer.NO_UPDATE, UpdateDecision.shouldOffer(10203, "fp", "fp", 10203))
     }
 
     @Test
-    fun `candidate with older versionCode is not offered when installed stable (no downgrade)`() {
-        assertEquals(UpdateDecision.Offer.NO_UPDATE, UpdateDecision.shouldOffer(20000, null, "fp", 10203))
+    fun `candidate with older tag is checked against the archive before any install`() {
+        assertEquals(UpdateDecision.Offer.YES, UpdateDecision.shouldOffer(20000, null, "fp", 10203))
+        assertEquals(UpdateDecision.Install.NO_UPDATE, UpdateDecision.afterDownload(20000, 10203))
     }
 
     @Test
@@ -121,11 +122,61 @@ class UpdateDecisionTest {
     }
 
     @Test
+    fun `stable high version build is not treated as an installed snapshot`() {
+        assertFalse(UpdateDecision.isSnapshotInstalled(2_000_000_010L, "0.2.0"))
+        assertTrue(UpdateDecision.isSnapshotInstalled(2_000_000_010L, "snapshot-fcab25d"))
+        assertFalse(UpdateDecision.isDowngradeInstall(2_000_000_010L, 10_000L, "0.2.0"))
+        assertEquals(
+            UpdateDecision.Install.NO_UPDATE,
+            UpdateDecision.afterDownload(2_000_000_010L, 10_000L, stableRelease = true, installedVersionName = "0.2.0"),
+        )
+        assertEquals(
+            UpdateDecision.Install.MANUAL_ACTION_REQUIRED,
+            UpdateDecision.afterDownload(2_000_000_010L, 10_000L, stableRelease = true, installedVersionName = "snapshot-fcab25d"),
+        )
+    }
+
+    @Test
     fun `tag versionCode derivation matches the release workflow scheme`() {
         assertEquals(10000L, UpdateDecision.versionCodeFromTag("v1.0.0"))
         assertEquals(10203L, UpdateDecision.versionCodeFromTag("v1.2.3"))
         assertEquals(10203L, UpdateDecision.versionCodeFromTag("1.2.3"))
         assertEquals(null, UpdateDecision.versionCodeFromTag("snapshot"))
+    }
+
+    @Test
+    fun `tag versionCode rejects component collisions malformed values and overflow`() {
+        assertEquals(null, UpdateDecision.versionCodeFromTag("v1.100.0"))
+        assertEquals(null, UpdateDecision.versionCodeFromTag("v1.0.100"))
+        assertEquals(null, UpdateDecision.versionCodeFromTag("v1.2"))
+        assertEquals(null, UpdateDecision.versionCodeFromTag("v1.2.3.4"))
+        assertEquals(null, UpdateDecision.versionCodeFromTag("v1.-2.3"))
+        assertEquals(null, UpdateDecision.versionCodeFromTag("v1.2.3-beta"))
+        assertEquals(null, UpdateDecision.versionCodeFromTag("v01.2.3"))
+        assertEquals(null, UpdateDecision.versionCodeFromTag(" v1.2.3 "))
+        assertEquals(null, UpdateDecision.versionCodeFromTag("v999999999999999999999.2.3"))
+        assertEquals(null, UpdateDecision.versionCodeFromTag("v922337203685477.0.0"))
+        assertEquals(null, UpdateDecision.versionCodeFromTag("v200000.0.0"))
+    }
+
+    @Test
+    fun `largest stable tag stays below snapshot base`() {
+        val largest = UpdateDecision.versionCodeFromTag("v199999.99.99")
+
+        assertEquals(UpdateDecision.SNAPSHOT_VERSION_CODE_BASE - 1, largest)
+        assertTrue(largest != null && !UpdateDecision.isSnapshotVersionCode(largest))
+    }
+
+    @Test
+    fun `new fingerprint with non-newer tag is offered for authoritative archive validation`() {
+        assertEquals(
+            UpdateDecision.Offer.YES,
+            UpdateDecision.shouldOffer(20_000, "previous-success", "new-release", 10_000),
+        )
+        assertEquals(
+            UpdateDecision.Offer.YES,
+            UpdateDecision.shouldOffer(10_203, "previous-success", "new-release", 10_203),
+        )
     }
 
     @Test

@@ -5,10 +5,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -43,8 +47,14 @@ fun MyAppsApp(viewModel: MyAppsViewModel) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+    val globalMessage by viewModel.globalMessage.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(globalMessage) {
+        globalMessage?.let { snackbarHostState.showSnackbar(it) }
+    }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             NavigationBar {
                 bottomRoutes.forEach { route ->
@@ -81,6 +91,7 @@ fun MyAppsApp(viewModel: MyAppsViewModel) {
                     apps = viewModel.apps,
                     onRefresh = viewModel::refreshAll,
                     onInstall = viewModel::install,
+                    onVerifyManual = viewModel::verifyManualCandidate,
                     onOpenDetails = { repo -> navController.navigate(Route.Details.create(repo)) },
                 )
             }
@@ -93,6 +104,7 @@ fun MyAppsApp(viewModel: MyAppsViewModel) {
                     state = apps[repo],
                     canInstallUnknown = viewModel.canInstallUnknown,
                     onInstall = { viewModel.install(repo) },
+                    onVerifyManual = { viewModel.verifyManualCandidate(repo) },
                     onChannel = { channel -> viewModel.setChannel(repo, channel) },
                     onRefresh = { viewModel.refreshOne(repo) },
                     onNavigateUp = { navController.navigateUp() },
