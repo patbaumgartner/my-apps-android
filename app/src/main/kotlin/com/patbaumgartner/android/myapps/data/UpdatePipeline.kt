@@ -158,12 +158,23 @@ class UpdatePipeline(
         selection: ApkSelector.Selection,
         isCurrent: () -> Boolean,
         onProgress: (Long, Long) -> Unit,
+    ): PipelineResult = downloadVerifyAndStageIfCurrentWithHook(app, release, selection, isCurrent, onProgress, beforePublish = {})
+
+    /** Test seam for the exact instant before pending state is published. */
+    suspend fun downloadVerifyAndStageIfCurrentWithHook(
+        app: ApprovedApp,
+        release: ReleaseInfo,
+        selection: ApkSelector.Selection,
+        isCurrent: () -> Boolean,
+        onProgress: (Long, Long) -> Unit,
+        beforePublish: () -> Unit,
     ): PipelineResult = withContext(Dispatchers.IO) {
         repositoryLocks.getOrPut(app.repo) { Mutex() }.withLock {
             var operationDirectory: File? = null
             try {
                 if (!isCurrent()) return@withLock PipelineResult.Failed("operation superseded")
                 val repositoryDirectory = File(File(context.cacheDir, "apks"), app.repo)
+                cleanupAbandonedOperations(app.repo)
                 val operation = File(repositoryDirectory, ".operation-${UUID.randomUUID()}")
                 if (!operation.mkdirs()) return@withLock PipelineResult.Failed("could not create staging directory")
                 operationDirectory = operation
@@ -180,7 +191,7 @@ class UpdatePipeline(
                 val expectedSha256 = ApkSelector.expectedSha256(checksumsFile.readText(), selection.apk.name)
                     ?: return@withLock PipelineResult.Failed("SHA256SUMS has no entry for ${selection.apk.name}")
 
-                val downloadedApk = File(operation, selection.apk.name)
+                val downloadedApk = stagingChild(operation, selection.apk.name)
                 gitHub.downloadBounded(
                     selection.apk.downloadUrl,
                     downloadedApk,
@@ -212,9 +223,10 @@ class UpdatePipeline(
                     UpdateDecision.Install.MANUAL_ACTION_REQUIRED ->
                         PipelineResult.ManualActionRequired(meta.versionCode)
 
-                    UpdateDecision.Install.PROCEED -> {
-                        if (!isCurrent()) return@withLock PipelineResult.Failed("operation superseded")
-                        val stagedApk = File(repositoryDirectory, selection.apk.name)
+                    UpdateDecision.Install.PROCEED -> withPublicationLock(app.repo) {
+                        beforePublish()
+                        if (!isCurrent()) return@withPublicationLock PipelineResult.Failed("operation superseded")
+                        val stagedApk = stagingChild(repositoryDirectory, selection.apk.name)
                         Files.move(
                             downloadedApk.toPath(),
                             stagedApk.toPath(),
@@ -228,7 +240,7 @@ class UpdatePipeline(
                             fingerprint = UpdateDecision.candidateFingerprint(release, selection.apk.id),
                         )
                         if (!settings.savePendingInstall(pending)) {
-                            return@withLock PipelineResult.Failed("could not persist staged install")
+                            return@withPublicationLock PipelineResult.Failed("could not persist staged install")
                         }
                         PipelineResult.ReadyToInstall(stagedApk, meta.versionCode)
                     }
@@ -244,11 +256,14 @@ class UpdatePipeline(
     }
 
     /** Abandons a superseded system session without uninstalling or deleting application data. */
-    fun abandonPendingInstall(repo: String) {
-        val pending = settings.pendingInstall(repo) ?: return
+    fun abandonPendingInstall(repo: String) = withPublicationLock(repo) {
+        val pending = settings.pendingInstall(repo) ?: return@withPublicationLock
         if (pending.sessionId >= 0) installer.abandonSession(pending.sessionId)
         settings.clearPendingInstall(repo)
     }
+
+    internal inline fun <T> withPublicationLock(repo: String, block: () -> T): T =
+        synchronized(publicationLocks.getOrPut(repo) { Any() }, block)
 
     /** Persists request/session identity before commit and retains failures for a visible retry. */
     fun requestInstall(app: ApprovedApp, apkFile: File, requestCode: Int): Result<Unit> {
@@ -269,25 +284,54 @@ class UpdatePipeline(
     }
 
     /** Successful versions reconcile; every other old session is abandoned and offered again. */
-    fun reconcilePendingInstalls(): List<PendingRecovery> = settings.pendingInstalls().map { pending ->
-        val app = TrustRegistry.findByRepo(pending.repo)
-        val installed = app?.let { installedApps.get(it.packageId) }
-        if (app != null && installed != null && pending.expectedVersionCode > 0 &&
-            installed.versionCode >= pending.expectedVersionCode &&
-            ApkVerifier.isTrustedSigner(app, installed.signerCertSha256)
-        ) {
-            if (pending.fingerprint.isNotEmpty()) settings.setLastOfferedFingerprint(app.repo, pending.fingerprint)
-            settings.clearPendingInstall(app.repo, pending.sessionId.takeIf { it >= 0 })
-            PendingRecovery.Success(app.repo, installed.versionCode)
-        } else {
-            if (pending.sessionId >= 0) installer.abandonSession(pending.sessionId)
-            settings.clearPendingInstall(pending.repo)
-            PendingRecovery.Retry(
-                pending.repo,
-                pending.failureMessage?.let { "$it. Retry the install." }
-                    ?: "Previous install did not complete. Retry the install.",
-            )
+    fun reconcilePendingInstalls(): List<PendingRecovery> {
+        cleanupAbandonedOperations()
+        return settings.pendingInstalls().map { pending ->
+            val app = TrustRegistry.findByRepo(pending.repo)
+            val installed = app?.let { installedApps.get(it.packageId) }
+            if (app != null && installed != null && pending.expectedVersionCode > 0 &&
+                installed.versionCode >= pending.expectedVersionCode &&
+                ApkVerifier.isTrustedSigner(app, installed.signerCertSha256)
+            ) {
+                if (pending.fingerprint.isNotEmpty()) settings.setLastOfferedFingerprint(app.repo, pending.fingerprint)
+                settings.clearPendingInstall(app.repo, pending.sessionId.takeIf { it >= 0 })
+                PendingRecovery.Success(app.repo, installed.versionCode)
+            } else {
+                if (pending.sessionId >= 0) installer.abandonSession(pending.sessionId)
+                settings.clearPendingInstall(pending.repo)
+                PendingRecovery.Retry(
+                    pending.repo,
+                    pending.failureMessage?.let { "$it. Retry the install." }
+                        ?: "Previous install did not complete. Retry the install.",
+                )
+            }
         }
+    }
+
+    private fun cleanupAbandonedOperations(repo: String? = null) {
+        val root = File(context.cacheDir, "apks")
+        val repositories = if (repo == null) {
+            root.listFiles().orEmpty().filter { it.isDirectory }
+        } else {
+            listOf(File(root, repo))
+        }
+        repositories.forEach { repository ->
+            repository.listFiles().orEmpty()
+                .filter { it.isDirectory && it.name.startsWith(".operation-") }
+                .forEach { operation ->
+                    check(operation.deleteRecursively()) { "could not remove abandoned staging: ${operation.name}" }
+                }
+        }
+    }
+
+    private fun stagingChild(parent: File, name: String): File {
+        require(name.matches(Regex("[a-z0-9][a-z0-9._-]*\\.apk", RegexOption.IGNORE_CASE))) {
+            "APK asset name must be a plain filename"
+        }
+        val canonicalParent = parent.canonicalFile
+        val child = File(canonicalParent, name).canonicalFile
+        require(child.path.startsWith(canonicalParent.path + File.separator)) { "APK asset escapes staging directory" }
+        return child
     }
 
     /** Compatibility with the former single-record recovery API. */
@@ -298,5 +342,6 @@ class UpdatePipeline(
 
     companion object {
         private val repositoryLocks = ConcurrentHashMap<String, Mutex>()
+        private val publicationLocks = ConcurrentHashMap<String, Any>()
     }
 }

@@ -42,6 +42,14 @@ class ApkSelectorTest {
     }
 
     @Test
+    fun `apk asset names must stay plain filenames`() {
+        for (name in listOf("../../victim/shared.apk", "..\\victim\\shared.apk", "dir/shared.apk", ".hidden.apk")) {
+            val result = ApkSelector.select(listOf(asset(name), checksums), universalApp, listOf("arm64-v8a"))
+            assertTrue("unsafe asset should be rejected: $name", result.isFailure)
+        }
+    }
+
+    @Test
     fun `universal release with abi-suffixed apks only is rejected`() {
         val assets = listOf(asset("app-1.0.0-arm64-v8a.apk"), checksums)
         assertTrue(ApkSelector.select(assets, universalApp, listOf("arm64-v8a")).isFailure)

@@ -66,7 +66,7 @@ class ApkVerifierTest {
     fun `historical signer in the lineage is accepted`() {
         val meta = goodMeta.copy(signerCertSha256 = historical)
         val result = ApkVerifier.verify(app, meta, sha, sha, 35, listOf("arm64-v8a"))
-        assertTrue("signing rotation must not force an uninstall", result.isSuccess)
+        assertTrue("a historical lineage fingerprint may be authorized", result.isSuccess)
     }
 
     @Test
