@@ -28,8 +28,9 @@ entry maps:
 - `packageId` → the Android application ID the APK must carry;
 - `signerCertSha256` → trusted signer certificate SHA-256 fingerprints
   (colon-separated uppercase hex). The first entry is the current signer;
-  earlier entries are a **historical lineage** so signing-key rotations do not
-  force an uninstall or lose data;
+  earlier entries are a **historical lineage** that may authorize a rotated
+  signer without weakening registry checks; Android's separate installer
+  proof-of-rotation requirements still apply (see Self-update below);
 - `apkMode` → `UNIVERSAL` (one architecture-independent APK) or `PER_ABI`
   (one APK per ABI, e.g. String Telephone).
 
@@ -131,10 +132,14 @@ never in git.
 - A compromised GitHub account or repo cannot push a malicious update: wrong
   signer or package ID fails verification.
 - A tampered download fails the SHA-256 check.
-- Signing-key rotation is supported without uninstall, but requires two stages:
-  first publish an updater still signed with the old key whose registry trusts
-  both old and new fingerprints; only after that registry has rolled out may
-  later releases switch to the new key. An older registry cannot trust a future
-  fingerprint, so adding a fingerprint in the same release that first uses it
-  would strand those users.
+- Signing-key rotation requires two stages: first publish an updater still
+  signed with the old key whose registry trusts both old and new fingerprints;
+  only after that registry has rolled out may later releases use the new key.
+  Registry acceptance alone is not Android installer acceptance. On API 28+,
+  the new-key APK must also carry valid signing-lineage proof of rotation from
+  the old key, and that transition must be tested with real old-key→new-key
+  installs. On API 26/27 an in-place signer change is unsupported and requires
+  an explicitly documented manual backup/uninstall/reinstall migration with a
+  data-loss warning. Do not add a future fingerprint in the same release that
+  first uses it, and never imply that dual fingerprints alone avoid uninstall.
 - Trade-off: the app cannot install arbitrary apps by design; that is the point.

@@ -36,7 +36,7 @@ object ApkSelector {
     class NoChecksums(message: String) : Failure(message)
 
     fun select(assets: List<AssetInfo>, app: ApprovedApp, deviceAbis: List<String>): Result<Selection> {
-        val apks = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
+        val apks = assets.filter { isPlainApkName(it.name) }
         val selected = when (app.apkMode) {
             ApkMode.UNIVERSAL -> selectUniversal(apks)
             ApkMode.PER_ABI -> selectPerAbi(apks, deviceAbis)
@@ -49,6 +49,9 @@ object ApkSelector {
 
     /** Resolves the expected lowercase hex SHA-256 for [apkName] from SHA256SUMS text. */
     fun expectedSha256(checksumText: String, apkName: String): String? = parseChecksumLines(checksumText)[apkName]
+
+    private fun isPlainApkName(name: String): Boolean =
+        name.matches(Regex("[a-z0-9][a-z0-9._-]*\\.apk", RegexOption.IGNORE_CASE))
 
     private fun selectUniversal(apks: List<AssetInfo>): AssetInfo? {
         val candidates = apks.filter { apk -> SUPPORTED_ABIS.none { abi -> apk.name.contains("-$abi.") } }
