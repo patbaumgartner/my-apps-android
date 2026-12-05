@@ -69,8 +69,11 @@ run via `connectedDebugAndroidTest` in CI).
   repository's ADR and confirm with `apksigner verify --print-certs`.
 - Signing rotation is two-stage: first ship an updater signed with the old key
   whose registry trusts both old and new fingerprints, then switch release signing
-  only after that updater has rolled out. An older registry cannot trust a future
-  fingerprint; never introduce a new signer in the same release that adds it.
+  only after that updater has rolled out. On API 28+ the new-key APK must also carry
+  valid Android signing-lineage proof; API 26/27 requires an explicit manual
+  backup/uninstall/reinstall migration with a data-loss warning. An older registry
+  cannot trust a future fingerprint; never introduce a new signer in the same
+  release that adds it, and never imply dual fingerprints alone prove rotation.
 - Every `TrustRegistry` packageId must also be declared in the `<queries>` block of
   `app/src/main/AndroidManifest.xml`: on API 30+ package visibility is filtered, so
   without it the installed sibling apps cannot be seen and show as "Not installed"

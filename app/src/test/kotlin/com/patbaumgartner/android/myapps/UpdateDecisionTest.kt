@@ -108,6 +108,14 @@ class UpdateDecisionTest {
     }
 
     @Test
+    fun `snapshot to stable stays manual even for an archive newer stable candidate`() {
+        assertEquals(
+            UpdateDecision.Install.MANUAL_ACTION_REQUIRED,
+            UpdateDecision.afterDownload(2_000_000_010L, 2_000_000_020L, stableRelease = true, installedVersionName = "snapshot-fcab25d"),
+        )
+    }
+
+    @Test
     fun `initial install proceeds even with low versionCode`() {
         assertEquals(UpdateDecision.Install.PROCEED, UpdateDecision.afterDownload(null, 1L))
     }

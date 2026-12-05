@@ -93,8 +93,8 @@ object UpdateDecision {
         stableRelease: Boolean = false,
         installedVersionName: String? = null,
     ): Install = when {
+        stableRelease && installedVersionCode != null && isSnapshotInstalled(installedVersionCode, installedVersionName) -> Install.MANUAL_ACTION_REQUIRED
         installedVersionCode == null || archiveVersionCode > installedVersionCode -> Install.PROCEED
-        stableRelease && isSnapshotInstalled(installedVersionCode, installedVersionName) -> Install.MANUAL_ACTION_REQUIRED
         else -> Install.NO_UPDATE
     }
 
