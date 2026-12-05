@@ -98,9 +98,10 @@ class UpdateChecker(
         settings.setLastCheckAt(app.repo, System.currentTimeMillis())
         // Tags are hints only. A new fingerprint reaches the archive check even when its tag
         // is not newer, so a malformed release tag cannot hide an archive-newer valid update.
-        val candidateVersionCode = UpdateDecision.versionCodeFromTag(release.tag)
-        val requiresUninstall = candidateVersionCode != null &&
-            UpdateDecision.isDowngradeInstall(installed?.versionCode, candidateVersionCode, installed?.versionName)
+        val stableRelease = !release.prerelease
+        val candidateVersionCode = if (stableRelease) UpdateDecision.versionCodeFromTag(release.tag) ?: 0L else null
+        val requiresUninstall = stableRelease && installed != null &&
+            UpdateDecision.isSnapshotInstalled(installed.versionCode, installed.versionName)
         when (UpdateDecision.shouldOffer(installed?.versionCode, settings.lastOfferedFingerprint(app.repo), fingerprint, candidateVersionCode, installed?.versionName)) {
             UpdateDecision.Offer.SKIP_UNCHANGED -> CheckOutcome.Unchanged(release, fingerprint)
             UpdateDecision.Offer.NO_UPDATE -> CheckOutcome.UpToDate(release)
@@ -213,7 +214,7 @@ class UpdatePipeline(
                 ).getOrElse { return@withLock PipelineResult.Failed(it.message ?: "verification failed") }
 
                 val installed = installedApps.get(app.packageId)
-                val stableRelease = UpdateDecision.versionCodeFromTag(release.tag) != null
+                val stableRelease = !release.prerelease
                 when (UpdateDecision.afterDownload(installed?.versionCode, meta.versionCode, stableRelease, installed?.versionName)) {
                     UpdateDecision.Install.NO_UPDATE -> PipelineResult.NoUpdate(
                         meta.versionCode,

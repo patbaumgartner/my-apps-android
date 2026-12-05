@@ -97,6 +97,23 @@ class UpdateCheckerTest {
     }
 
     @Test
+    fun `malformed stable tag keeps snapshot to stable manual even with newer archive`() = runBlocking {
+        val app = TrustRegistry.self
+        val malformedRelease = GOOD_RELEASE.replace("v1.0.0", "release")
+        val client = GitHubClient(FakeEtagStore(), connectionFactory = { FakeConnection(malformedRelease) })
+        val installed = InstalledApp(app.packageId, "snapshot-fcab25d", 2_000_000_010L, app.signerCertSha256.first())
+
+        val outcome = UpdateChecker(client, settings).check(app, installed)
+
+        assertTrue(outcome is CheckOutcome.UpdateAvailable)
+        assertTrue((outcome as CheckOutcome.UpdateAvailable).requiresUninstall)
+        assertEquals(
+            UpdateDecision.Install.MANUAL_ACTION_REQUIRED,
+            UpdateDecision.afterDownload(2_000_000_010L, 2_000_000_020L, stableRelease = true, installedVersionName = installed.versionName),
+        )
+    }
+
+    @Test
     fun `channel and download operations invalidate stale work in both directions`() {
         val generations = RepoOperationGenerations()
         val repo = TrustRegistry.SELF_REPO
