@@ -159,6 +159,82 @@ class UpdatePipelineTest {
         assertTrue(result is PipelineResult.Failed)
     }
 
+    @Test
+    fun `channel invalidation during final publication cannot publish stale metadata`() = runBlocking {
+        val app = TrustRegistry.self
+        val pipeline = pipeline(context, clientFor(listOf(app)), ArchiveReader())
+        var current = true
+
+        val result = pipeline.downloadVerifyAndStageIfCurrentWithHook(
+            app,
+            release(app),
+            selection(app),
+            { current },
+            { _, _ -> },
+            beforePublish = {
+                pipeline.withPublicationLock(app.repo) {
+                    current = false
+                    pipeline.abandonPendingInstall(app.repo)
+                }
+            },
+        )
+
+        assertTrue(result is PipelineResult.Failed)
+        assertEquals(null, settings.pendingInstall(app.repo))
+        assertTrue(!File(context.cacheDir, "apks/${app.repo}/shared.apk").exists())
+    }
+
+    @Test
+    fun `archive newer stable over snapshot stays manual and never stages an install`() = runBlocking {
+        val app = TrustRegistry.self
+        val reader = object : ApkArchiveReader(context) {
+            override fun read(apkFile: File): ApkMetadata =
+                ApkMetadata(app.packageId, 2_000_000_020L, 26, app.signerCertSha256.first())
+        }
+        val installed = object : InstalledAppRepository(context) {
+            override fun get(packageId: String): InstalledApp =
+                InstalledApp(app.packageId, "snapshot-test", 2_000_000_010L, app.signerCertSha256.first())
+        }
+        val pipeline = UpdatePipeline(context, clientFor(listOf(app)), settings, installed, reader, InstallRepository(context))
+
+        val result = pipeline.downloadVerifyAndStage(app, release(app), selection(app)) { _, _ -> }
+
+        assertTrue(result is PipelineResult.ManualActionRequired)
+        assertEquals(null, settings.pendingInstall(app.repo))
+        assertTrue(!File(context.cacheDir, "apks/${app.repo}/shared.apk").exists())
+    }
+
+    @Test
+    fun `traversal asset cannot escape operation or repository directories`() = runBlocking {
+        val app = TrustRegistry.self
+        val maliciousName = "../../victim/shared.apk"
+        val pipeline = pipeline(context, clientFor(listOf(app), apkName = maliciousName), ArchiveReader())
+
+        val result = pipeline.downloadVerifyAndStage(app, release(app), selection(app, maliciousName)) { _, _ -> }
+
+        assertTrue(result is PipelineResult.Failed)
+        assertTrue(!File(context.cacheDir, "victim/shared.apk").exists())
+        assertTrue(!File(context.cacheDir, "apks/victim/shared.apk").exists())
+    }
+
+    @Test
+    fun `abandoned operation directories are swept during recovery and staging`() = runBlocking {
+        val app = TrustRegistry.self
+        val pipeline = pipeline(context, clientFor(listOf(app)), ArchiveReader())
+        val abandoned = File(context.cacheDir, "apks/${app.repo}/.operation-abandoned").apply {
+            mkdirs()
+            resolve("partial.apk").writeText("partial")
+        }
+
+        pipeline.reconcilePendingInstalls()
+        assertTrue(!abandoned.exists())
+
+        abandoned.mkdirs()
+        abandoned.resolve("partial.apk").writeText("partial")
+        pipeline.downloadVerifyAndStage(app, release(app), selection(app)) { _, _ -> }
+        assertTrue(!abandoned.exists())
+    }
+
     private fun pipeline(context: Context, client: GitHubClient, archiveReader: ApkArchiveReader) = UpdatePipeline(
         context,
         client,
@@ -168,11 +244,15 @@ class UpdatePipelineTest {
         InstallRepository(context),
     )
 
-    private fun clientFor(apps: List<ApprovedApp>, deleteApkOnDisconnect: Boolean = false): GitHubClient {
+    private fun clientFor(
+        apps: List<ApprovedApp>,
+        deleteApkOnDisconnect: Boolean = false,
+        apkName: String = "shared.apk",
+    ): GitHubClient {
         val bytesByUrl = mutableMapOf<String, ByteArray>()
         for (app in apps) {
             val apk = apkBytes(app, 101)
-            val manifest = "${Checksums.sha256Hex(apk)}  shared.apk\n".toByteArray()
+            val manifest = "${Checksums.sha256Hex(apk)}  $apkName\n".toByteArray()
             bytesByUrl["https://example.invalid/${app.repo}/shared.apk"] = apk
             bytesByUrl["https://example.invalid/${app.repo}/SHA256SUMS"] = manifest
         }
@@ -198,11 +278,11 @@ class UpdatePipelineTest {
         emptyList(),
     )
 
-    private fun selection(app: ApprovedApp): ApkSelector.Selection {
+    private fun selection(app: ApprovedApp, apkName: String = "shared.apk"): ApkSelector.Selection {
         val apk = apkBytes(app, 101)
-        val checksums = "${Checksums.sha256Hex(apk)}  shared.apk\n".toByteArray()
+        val checksums = "${Checksums.sha256Hex(apk)}  $apkName\n".toByteArray()
         return ApkSelector.Selection(
-            AssetInfo(7, "shared.apk", apk.size.toLong(), "https://example.invalid/${app.repo}/shared.apk"),
+            AssetInfo(7, apkName, apk.size.toLong(), "https://example.invalid/${app.repo}/shared.apk"),
             AssetInfo(8, "SHA256SUMS", checksums.size.toLong(), "https://example.invalid/${app.repo}/SHA256SUMS"),
             true,
         )

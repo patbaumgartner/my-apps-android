@@ -87,7 +87,7 @@ class UpdateCheckerTest {
         assertTrue(outcome is CheckOutcome.UpdateAvailable)
         assertTrue((outcome as CheckOutcome.UpdateAvailable).requiresUninstall)
         assertEquals(
-            UpdateDecision.Install.PROCEED,
+            UpdateDecision.Install.MANUAL_ACTION_REQUIRED,
             UpdateDecision.afterDownload(2_000_000_010, 2_000_000_020, stableRelease = true),
         )
         assertEquals(

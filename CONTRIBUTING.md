@@ -99,8 +99,12 @@ updates can no longer be signed with the same key, and users would have to
 uninstall and reinstall. Rotation requires a two-stage rollout: first publish an
 updater signed with the old key whose `TrustRegistry` accepts both old and new
 fingerprints, then switch later releases to the new key only after that updater
-has rolled out. Never add a future fingerprint in the same release that first
-uses it; older registries cannot verify that signer.
+has rolled out. On API 28+, the new-key APK must also carry valid Android
+signing-lineage proof of rotation; test the actual old-key→new-key install.
+API 26/27 requires an explicit manual backup/uninstall/reinstall migration with a
+data-loss warning. Never add a future fingerprint in the same release that first
+uses it; older registries cannot verify that signer, and dual fingerprints alone
+do not prove Android signing-lineage rotation.
 
 For local signed builds, either export `SR_KEYSTORE_FILE`,
 `SR_KEYSTORE_PASSWORD`, `SR_KEY_ALIAS`, and `SR_KEY_PASSWORD`, or create a

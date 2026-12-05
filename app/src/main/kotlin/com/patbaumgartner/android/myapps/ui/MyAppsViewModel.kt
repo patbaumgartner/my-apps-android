@@ -320,8 +320,10 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setChannel(repo: String, channel: Channel) {
-        pipeline.abandonPendingInstall(repo)
-        nextGeneration(repo)
+        pipeline.withPublicationLock(repo) {
+            nextGeneration(repo)
+            pipeline.abandonPendingInstall(repo)
+        }
         recoveryMessages.remove(repo)
         settings.setChannel(repo, channel)
         updateState(repo) {
