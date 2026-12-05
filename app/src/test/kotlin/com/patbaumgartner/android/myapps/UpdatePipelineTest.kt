@@ -205,6 +205,25 @@ class UpdatePipelineTest {
     }
 
     @Test
+    fun `malformed stable tag cannot bypass snapshot manual handling`() = runBlocking {
+        val app = TrustRegistry.self
+        val reader = object : ApkArchiveReader(context) {
+            override fun read(apkFile: File): ApkMetadata =
+                ApkMetadata(app.packageId, 2_000_000_020L, 26, app.signerCertSha256.first())
+        }
+        val installed = object : InstalledAppRepository(context) {
+            override fun get(packageId: String): InstalledApp =
+                InstalledApp(app.packageId, "snapshot-test", 2_000_000_010L, app.signerCertSha256.first())
+        }
+        val pipeline = UpdatePipeline(context, clientFor(listOf(app)), settings, installed, reader, InstallRepository(context))
+
+        val result = pipeline.downloadVerifyAndStage(app, release(app).copy(tag = "release"), selection(app)) { _, _ -> }
+
+        assertTrue(result is PipelineResult.ManualActionRequired)
+        assertEquals(null, settings.pendingInstall(app.repo))
+    }
+
+    @Test
     fun `traversal asset cannot escape operation or repository directories`() = runBlocking {
         val app = TrustRegistry.self
         val maliciousName = "../../victim/shared.apk"
