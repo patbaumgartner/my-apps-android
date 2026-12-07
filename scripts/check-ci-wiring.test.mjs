@@ -52,10 +52,10 @@ function replace(fixture, path, pattern, replacement) {
 
 test('version-only catalog and wrapper updates pass the structural checker', () => {
   withFixture((fixture) => {
-    replace(fixture, 'gradle/libs.versions.toml', /agp = "[^"]+"/, 'agp = "9.6.0"');
-    replace(fixture, 'gradle/libs.versions.toml', /kotlin = "[^"]+"/, 'kotlin = "2.4.22"');
-    replace(fixture, 'gradle/libs.versions.toml', /composeBom = "[^"]+"/, 'composeBom = "2026.12.00"');
-    replace(fixture, 'gradle/wrapper/gradle-wrapper.properties', /gradle-9\.9\.2-bin\.zip/, 'gradle-9.9.3-bin.zip');
+    replace(fixture, 'gradle/libs.versions.toml', /agp = "[^"]+"/, 'agp = "0.0.0"');
+    replace(fixture, 'gradle/libs.versions.toml', /kotlin = "[^"]+"/, 'kotlin = "0.0.0"');
+    replace(fixture, 'gradle/libs.versions.toml', /composeBom = "[^"]+"/, 'composeBom = "0.0.0"');
+    replace(fixture, 'gradle/wrapper/gradle-wrapper.properties', /gradle-[0-9.]+-bin\.zip/, 'gradle-0.0.0-bin.zip');
     replace(
       fixture,
       'gradle/wrapper/gradle-wrapper.properties',
