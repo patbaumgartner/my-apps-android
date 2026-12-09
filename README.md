@@ -83,6 +83,18 @@ installing. Sideloading on
 Android 8+ requires allowing "Install unknown apps" for the app you open the
 APK with.
 
+On current Android versions (verified on a Pixel 7, Android 17), Play Protect
+can also show **App scan recommended** for these sideloaded builds. Choose
+**Scan app**, then **Install** once it reports "This app looks safe" — the same
+flow appears for myApps' own updates, and it is expected, not a signature
+problem. An APK whose signer does not match the trusted fingerprint is still
+rejected by myApps before that point.
+
+Upgrading from **myApps 0.1.0**: install 0.2.0 or newer once from the Releases
+page. 0.1.0 could not see the other installed apps (missing package
+visibility) and its self-update stalled at "Waiting for user approval" without
+showing the system install dialog. Both are fixed from 0.2.0 onwards.
+
 ## Requirements
 
 - Android 8.0 (API 26) or newer
