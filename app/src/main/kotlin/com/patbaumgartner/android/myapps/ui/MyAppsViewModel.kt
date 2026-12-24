@@ -59,7 +59,7 @@ data class AppUiState(
     val selection: ApkSelector.Selection? = null,
     val fingerprint: String? = null,
     /** True when Snapshot→Stable requires manual action and an explicit data-loss warning. */
-    val requiresUninstall: Boolean = false,
+    val requiresManualAction: Boolean = false,
     val progressBytes: Long = 0,
     val totalBytes: Long = -1,
     val message: String? = null,
@@ -150,7 +150,7 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
         val generation = nextGeneration(repo)
         viewModelScope.launch {
             updateState(repo, generation) {
-                it.copy(status = AppStatus.CHECKING, message = null, requiresUninstall = false)
+                it.copy(status = AppStatus.CHECKING, message = null, requiresManualAction = false)
             }
             val installed = withContext(Dispatchers.IO) { installedApps.get(state.app.packageId) }
             when (val outcome = checker.check(state.app, installed)) {
@@ -160,14 +160,14 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
                         installed = installed,
                         status = when {
                             recovery != null -> AppStatus.INSTALL_FAILED
-                            outcome.requiresUninstall -> AppStatus.MANUAL_ACTION_REQUIRED
+                            outcome.requiresManualAction -> AppStatus.MANUAL_ACTION_REQUIRED
                             else -> AppStatus.UPDATE_AVAILABLE
                         },
                         release = outcome.release,
                         selection = outcome.selection,
                         fingerprint = outcome.fingerprint,
-                        requiresUninstall = outcome.requiresUninstall,
-                        message = recovery ?: if (outcome.requiresUninstall) {
+                        requiresManualAction = outcome.requiresManualAction,
+                        message = recovery ?: if (outcome.requiresManualAction) {
                             getApplication<Application>().getString(R.string.update_reinstall_hint)
                         } else {
                             null
@@ -202,7 +202,7 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
                         release = null,
                         selection = null,
                         fingerprint = null,
-                        requiresUninstall = false,
+                        requiresManualAction = false,
                         message = getApplication<Application>().getString(R.string.signature_conflict_hint),
                     )
                 }
@@ -256,21 +256,21 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
                 is PipelineResult.ManualActionRequired -> updateState(repo, generation) {
                     it.copy(
                         status = AppStatus.MANUAL_ACTION_REQUIRED,
-                        requiresUninstall = true,
+                        requiresManualAction = true,
                         message = getApplication<Application>().getString(R.string.update_reinstall_hint),
                     )
                 }
 
                 is PipelineResult.ReadyToInstall -> {
                     updateState(repo, generation) { it.copy(status = AppStatus.INSTALLING) }
-                    requestInstall(repo, result.apkFile, generation)
+                    withContext(Dispatchers.IO) { requestInstall(repo, result.apkFile, generation) }
                 }
             }
         }
     }
 
     /** Hands a verified APK to the system installer (user approves in the system UI). */
-    private fun requestInstall(repo: String, apkFile: File, generation: Long) {
+    private suspend fun requestInstall(repo: String, apkFile: File, generation: Long) {
         if (!generations.isCurrent(repo, generation)) return
         val app = _apps.value[repo]?.app ?: return
         val code = runCatching { settings.nextInstallRequestCode() }.getOrElse { error ->
@@ -278,9 +278,7 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         pipeline.requestInstall(app, apkFile, code).onFailure { error ->
-            if (settings.pendingInstallForRequestCode(code)?.repo == repo) {
-                updateState(repo) { it.copy(status = AppStatus.INSTALL_FAILED, message = error.message) }
-            }
+            updateState(repo) { it.copy(status = AppStatus.INSTALL_FAILED, message = error.message) }
         }
     }
 
@@ -294,6 +292,8 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
             val app = TrustRegistry.findByRepo(repo) ?: return@launch
             val text = InstallRepository.statusMessage(status, message)
             if (status != android.content.pm.PackageInstaller.STATUS_SUCCESS) {
+                // Terminal failure: delete the staged APK and update state
+                pipeline.deleteStagedApk(repo, pending.apkFileName)
                 updateState(repo) { it.copy(status = AppStatus.INSTALL_FAILED, message = text) }
                 return@launch
             }
@@ -304,12 +304,14 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
                 ApkVerifier.isTrustedSigner(app, installed.signerCertSha256)
             if (!confirmed) {
                 val failure = "Install success could not be confirmed on this device. Retry the install."
+                pipeline.deleteStagedApk(repo, pending.apkFileName)
                 settings.recordPendingFailure(repo, failure)
                 updateState(repo) { it.copy(status = AppStatus.INSTALL_FAILED, message = failure) }
                 return@launch
             }
             if (pending.fingerprint.isNotEmpty()) settings.setLastOfferedFingerprint(repo, pending.fingerprint)
             settings.clearPendingInstall(repo, pending.sessionId)
+            pipeline.deleteStagedApk(repo, pending.apkFileName)
             updateState(repo) { it.copy(status = AppStatus.UP_TO_DATE, message = text) }
             if (repo == TrustRegistry.SELF_REPO) {
                 _globalMessage.value = getApplication<Application>().getString(R.string.update_self_success)
@@ -332,7 +334,7 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
                 status = AppStatus.IDLE,
                 release = null,
                 selection = null,
-                requiresUninstall = false,
+                requiresManualAction = false,
                 message = null,
             )
         }
@@ -378,5 +380,10 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
     private fun updateState(repo: String, generation: Long? = null, transform: (AppUiState) -> AppUiState) {
         if (generation != null && !generations.isCurrent(repo, generation)) return
         _apps.update { map -> map[repo]?.let { map + (repo to transform(it)) } ?: map }
+    }
+
+    override fun onCleared() {
+        InstallResultReceiver.listener = null
+        super.onCleared()
     }
 }
