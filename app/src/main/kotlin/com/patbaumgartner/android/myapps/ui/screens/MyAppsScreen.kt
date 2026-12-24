@@ -104,7 +104,7 @@ fun AppCard(state: AppUiState, onClick: () -> Unit) {
             }
             state.message?.let {
                 Spacer(Modifier.height(4.dp))
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Text(it, style = MaterialTheme.typography.bodySmall, color = messageColor(state.status))
             }
         }
     }
@@ -141,5 +141,12 @@ fun StatusChip(status: AppStatus) {
         onClick = {},
         label = { Text(label, style = MaterialTheme.typography.labelSmall) },
     )
+}
+
+/** Select message color: error color for failure statuses, onSurfaceVariant otherwise. */
+@Composable
+fun messageColor(status: AppStatus) = when (status) {
+    AppStatus.INSTALL_FAILED, AppStatus.CHECK_FAILED -> MaterialTheme.colorScheme.error
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 

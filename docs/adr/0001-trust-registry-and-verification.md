@@ -55,7 +55,7 @@ Per app, independently:
 ### 3. Update decisions by `versionCode`, never by tags
 
 `UpdateDecision.shouldOffer(installedVersionCode, lastOfferedFingerprint,
-candidateFingerprint, candidateVersionCode)` decides offers:
+candidateFingerprint, candidateVersionCode, installedVersionName)` decides offers:
 
 - never re-offer an unchanged build whose installation was actually confirmed
   (fingerprint match → skip); failed, cancelled and unconfirmed sessions remain

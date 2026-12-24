@@ -52,7 +52,7 @@ class ManualChannelSwitchTest {
                 publishedAt = "",
                 assets = emptyList(),
             ),
-            requiresUninstall = true,
+            requiresManualAction = true,
             message = context.getString(R.string.update_reinstall_hint),
         )
         var installRequested = false

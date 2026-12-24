@@ -37,7 +37,7 @@ class UpdateCheckWorker(
             val installed = installedApps.get(app.packageId)
             when (val outcome = checker.check(app, installed)) {
                 is com.patbaumgartner.android.myapps.data.CheckOutcome.UpdateAvailable ->
-                    if (!outcome.requiresUninstall) updates++
+                    if (!outcome.requiresManualAction) updates++
                 is com.patbaumgartner.android.myapps.data.CheckOutcome.NotInstalled -> Unit
                 else -> Unit
             }

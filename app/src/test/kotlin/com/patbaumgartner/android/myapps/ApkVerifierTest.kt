@@ -34,6 +34,15 @@ class ApkVerifierTest {
         signerCertSha256 = trusted,
     )
 
+    private val perAbiApp = ApprovedApp(
+        repo = "per-abi-app",
+        packageId = "com.example.perabi",
+        displayName = "Per-ABI App",
+        description = "",
+        signerCertSha256 = listOf(trusted),
+        apkMode = ApkMode.PER_ABI,
+    )
+
     private fun failureOf(result: Result<ApkMetadata>): VerifyFailure =
         (result.exceptionOrNull() as VerifyException).failure
 
@@ -103,6 +112,13 @@ class ApkVerifierTest {
     fun `missing checksum entry is rejected`() {
         val result = ApkVerifier.verify(app, goodMeta, sha, null, 35, listOf("arm64-v8a"))
         assertEquals(VerifyFailure.MALFORMED_CHECKSUM_ENTRY, failureOf(result))
+    }
+
+    @Test
+    fun `per-ABI apk with unsupported ABI is rejected with UNSUPPORTED_ABI`() {
+        val meta = goodMeta.copy(packageId = perAbiApp.packageId, signerCertSha256 = trusted)
+        val result = ApkVerifier.verify(perAbiApp, meta, sha, sha, 35, listOf("riscv64"))
+        assertEquals(VerifyFailure.UNSUPPORTED_ABI, failureOf(result))
     }
 
     @Test

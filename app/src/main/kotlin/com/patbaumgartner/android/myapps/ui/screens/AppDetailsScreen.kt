@@ -189,7 +189,7 @@ fun AppDetailsScreen(
                 Text(stringResource(R.string.status_installing), style = MaterialTheme.typography.bodySmall)
             }
             state.message?.let {
-                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                Text(it, style = MaterialTheme.typography.bodyMedium, color = messageColor(state.status))
             }
 
             state.release?.notes?.takeIf { it.isNotBlank() }?.let { notes ->

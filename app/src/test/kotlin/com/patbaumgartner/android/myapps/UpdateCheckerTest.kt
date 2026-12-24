@@ -85,7 +85,7 @@ class UpdateCheckerTest {
         val outcome = UpdateChecker(client, settings).check(app, installed)
 
         assertTrue(outcome is CheckOutcome.UpdateAvailable)
-        assertTrue((outcome as CheckOutcome.UpdateAvailable).requiresUninstall)
+        assertTrue((outcome as CheckOutcome.UpdateAvailable).requiresManualAction)
         assertEquals(
             UpdateDecision.Install.MANUAL_ACTION_REQUIRED,
             UpdateDecision.afterDownload(2_000_000_010, 2_000_000_020, stableRelease = true),
@@ -97,7 +97,7 @@ class UpdateCheckerTest {
     }
 
     @Test
-    fun `malformed stable tag keeps snapshot to stable manual even with newer archive`() = runBlocking {
+    fun `malformed stable tag yields failed result with clear message`() = runBlocking {
         val app = TrustRegistry.self
         val malformedRelease = GOOD_RELEASE.replace("v1.0.0", "release")
         val client = GitHubClient(FakeEtagStore(), connectionFactory = { FakeConnection(malformedRelease) })
@@ -105,12 +105,8 @@ class UpdateCheckerTest {
 
         val outcome = UpdateChecker(client, settings).check(app, installed)
 
-        assertTrue(outcome is CheckOutcome.UpdateAvailable)
-        assertTrue((outcome as CheckOutcome.UpdateAvailable).requiresUninstall)
-        assertEquals(
-            UpdateDecision.Install.MANUAL_ACTION_REQUIRED,
-            UpdateDecision.afterDownload(2_000_000_010L, 2_000_000_020L, stableRelease = true, installedVersionName = installed.versionName),
-        )
+        assertTrue(outcome is CheckOutcome.Failed)
+        assertTrue((outcome as CheckOutcome.Failed).message.contains("not a valid vX.Y.Z"))
     }
 
     @Test

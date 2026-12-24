@@ -22,6 +22,7 @@ enum class VerifyFailure {
     MIN_SDK_NOT_MET,
     CHECKSUM_MISMATCH,
     MALFORMED_CHECKSUM_ENTRY,
+    UNSUPPORTED_ABI,
 }
 
 /**
@@ -69,7 +70,7 @@ object ApkVerifier {
             // The asset name is checked during selection; here we only require the device
             // to actually support one of the published ABIs.
             if (deviceAbis.none { it in ApkSelector.SUPPORTED_ABIS }) {
-                return Result.failure(VerifyException(VerifyFailure.PACKAGE_MISMATCH, app, meta))
+                return Result.failure(VerifyException(VerifyFailure.UNSUPPORTED_ABI, app, meta))
             }
         }
         return Result.success(meta)
@@ -91,4 +92,5 @@ private fun describe(failure: VerifyFailure): String = when (failure) {
     VerifyFailure.MIN_SDK_NOT_MET -> "APK requires a newer Android version"
     VerifyFailure.CHECKSUM_MISMATCH -> "SHA-256 does not match SHA256SUMS"
     VerifyFailure.MALFORMED_CHECKSUM_ENTRY -> "SHA256SUMS entry missing or malformed"
+    VerifyFailure.UNSUPPORTED_ABI -> "device has no supported ABI"
 }
