@@ -29,7 +29,12 @@ class InstallResultReceiver : BroadcastReceiver() {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)?.let { confirm ->
                 confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                runCatching { context.startActivity(confirm) }
+                runCatching { context.startActivity(confirm) }.onFailure {
+                    settings.recordPendingFailure(requestCode, sessionId, "Could not show the install dialog: ${it.message}")
+                }
+            }
+            if (intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) == null) {
+                settings.recordPendingFailure(requestCode, sessionId, "Could not show the install dialog: no intent")
             }
         }
         if (status != PackageInstaller.STATUS_PENDING_USER_ACTION && status != PackageInstaller.STATUS_SUCCESS) {
