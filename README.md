@@ -29,8 +29,8 @@ updates **itself** through the same verified pipeline.
 - **Details** — release notes, per-app **Stable / Snapshot** channel toggle,
   normal Install/Update actions, and manual-channel-switch guidance.
 - **Settings** — manual update checks, background checks (battery-conscious via
-  WorkManager on unmetered networks), notifications, appearance
-  (system/light/dark).
+  WorkManager on unmetered networks), notifications, follows the system
+  light/dark theme.
 
 ## Channels
 
