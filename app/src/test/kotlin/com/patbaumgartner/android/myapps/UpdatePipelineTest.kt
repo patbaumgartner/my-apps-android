@@ -303,7 +303,6 @@ class UpdatePipelineTest {
         return ApkSelector.Selection(
             AssetInfo(7, apkName, apk.size.toLong(), "https://example.invalid/${app.repo}/shared.apk"),
             AssetInfo(8, "SHA256SUMS", checksums.size.toLong(), "https://example.invalid/${app.repo}/SHA256SUMS"),
-            true,
         )
     }
 

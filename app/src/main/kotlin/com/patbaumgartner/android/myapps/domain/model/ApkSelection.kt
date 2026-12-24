@@ -27,7 +27,6 @@ object ApkSelector {
     data class Selection(
         val apk: AssetInfo,
         val checksumsAsset: AssetInfo,
-        val splitSetComplete: Boolean,
     )
 
     sealed class Failure(override val message: String) : Throwable(message)
@@ -44,7 +43,7 @@ object ApkSelector {
 
         val checksumsAsset = assets.firstOrNull { it.name in CHECKSUM_NAMES }
             ?: return Result.failure(NoChecksums("release of ${app.repo} has no SHA256SUMS asset"))
-        return Result.success(Selection(selected, checksumsAsset, splitSetComplete = true))
+        return Result.success(Selection(selected, checksumsAsset))
     }
 
     /** Resolves the expected lowercase hex SHA-256 for [apkName] from SHA256SUMS text. */

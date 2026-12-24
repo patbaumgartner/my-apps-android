@@ -137,7 +137,7 @@ fun UpdatesScreen(
                         }
                         state.message?.let {
                             Spacer(Modifier.height(4.dp))
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = messageColor(state.status))
                         }
                     }
                 }
