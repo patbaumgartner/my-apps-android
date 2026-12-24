@@ -35,7 +35,7 @@ sealed interface CheckOutcome {
         val selection: ApkSelector.Selection,
         val fingerprint: String,
         /** True when this Snapshot→Stable offer needs manual action and a data-loss warning. */
-        val requiresUninstall: Boolean = false,
+        val requiresManualAction: Boolean = false,
     ) : CheckOutcome
 
     data class NotInstalled(val release: ReleaseInfo, val selection: ApkSelector.Selection, val fingerprint: String) :
@@ -99,8 +99,15 @@ class UpdateChecker(
         // Tags are hints only. A new fingerprint reaches the archive check even when its tag
         // is not newer, so a malformed release tag cannot hide an archive-newer valid update.
         val stableRelease = !release.prerelease
-        val candidateVersionCode = if (stableRelease) UpdateDecision.versionCodeFromTag(release.tag) ?: 0L else null
-        val requiresUninstall = stableRelease && installed != null &&
+        val candidateVersionCode = if (stableRelease) {
+            val fromTag = UpdateDecision.versionCodeFromTag(release.tag)
+            if (fromTag == null) {
+                // Malformed stable tag: offer a failed result with a clear message
+                return@withContext CheckOutcome.Failed("Release tag is not a valid vX.Y.Z format: ${release.tag}")
+            }
+            fromTag
+        } else null
+        val requiresManualAction = stableRelease && installed != null &&
             UpdateDecision.isSnapshotInstalled(installed.versionCode, installed.versionName)
         when (UpdateDecision.shouldOffer(installed?.versionCode, settings.lastOfferedFingerprint(app.repo), fingerprint, candidateVersionCode, installed?.versionName)) {
             UpdateDecision.Offer.SKIP_UNCHANGED -> CheckOutcome.Unchanged(release, fingerprint)
@@ -108,7 +115,7 @@ class UpdateChecker(
             UpdateDecision.Offer.YES -> if (installed == null) {
                 CheckOutcome.NotInstalled(release, selection, fingerprint)
             } else {
-                CheckOutcome.UpdateAvailable(release, selection, fingerprint, requiresUninstall)
+                CheckOutcome.UpdateAvailable(release, selection, fingerprint, requiresManualAction)
             }
         }
     }
@@ -282,6 +289,14 @@ class UpdatePipeline(
                 "could not persist install session"
             }
         }.onFailure { settings.recordPendingFailure(app.repo, it.message) }
+    }
+
+    /** Deletes staged APK for a repository when reaching a terminal state (installed/failed/cancelled). */
+    fun deleteStagedApk(repo: String, apkFileName: String) {
+        val staged = File(File(context.cacheDir, "apks"), "$repo/$apkFileName")
+        if (staged.exists()) {
+            staged.delete()
+        }
     }
 
     /** Successful versions reconcile; every other old session is abandoned and offered again. */
