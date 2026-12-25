@@ -63,8 +63,10 @@ run via `connectedDebugAndroidTest` in CI).
   discovery is informational; never let a repo become installable without a
   reviewed registry entry.
 - Verification (`ApkVerifier`) is fail-closed: package ID, signer certificate
-  against the trusted lineage, SHA-256 vs `SHA256SUMS`, minSdk, version and ABI
-  must all pass before `PackageInstaller` is invoked. No silent installs.
+  against the trusted lineage, SHA-256 vs `SHA256SUMS`, minSdk, and ABI must all
+  pass before `PackageInstaller` is invoked. Version decision is in
+  `UpdateDecision.afterDownload` (archive versionCode vs installed). No silent
+  installs.
 - Never infer a signer fingerprint from release notes; take it from the sibling
   repository's ADR and confirm with `apksigner verify --print-certs`.
 - Signing rotation is two-stage: first ship an updater signed with the old key

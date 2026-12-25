@@ -100,12 +100,7 @@ class UpdateChecker(
         // is not newer, so a malformed release tag cannot hide an archive-newer valid update.
         val stableRelease = !release.prerelease
         val candidateVersionCode = if (stableRelease) {
-            val fromTag = UpdateDecision.versionCodeFromTag(release.tag)
-            if (fromTag == null) {
-                // Malformed stable tag: offer a failed result with a clear message
-                return@withContext CheckOutcome.Failed("Release tag is not a valid vX.Y.Z format: ${release.tag}")
-            }
-            fromTag
+            UpdateDecision.versionCodeFromTag(release.tag)
         } else null
         val requiresManualAction = stableRelease && installed != null &&
             UpdateDecision.isSnapshotInstalled(installed.versionCode, installed.versionName)

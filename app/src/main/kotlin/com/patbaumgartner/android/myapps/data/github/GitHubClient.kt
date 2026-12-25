@@ -32,6 +32,7 @@ class GitHubClient(
     private val etagStore: EtagStore,
     private val connectTimeoutMs: Int = 15_000,
     private val readTimeoutMs: Int = 20_000,
+    private val validateHost: Boolean = true,
     private val connectionFactory: (String) -> HttpURLConnection = {
         URL(it).openConnection() as HttpURLConnection
     },
@@ -128,6 +129,13 @@ class GitHubClient(
             activeConnection.connect()
             val code = activeConnection.responseCode
             if (code !in 200..299) throw IOException("HTTP $code downloading $url")
+            // Verify the final URL host is in the allowed list after redirects
+            val finalUrl = activeConnection.url
+            if (validateHost) {
+                require(isAllowedHost(finalUrl.host)) {
+                    "download URL host '${finalUrl.host}' not in allowed list: github.com, objects.githubusercontent.com, api.github.com, githubusercontent.com"
+                }
+            }
             val contentLength = activeConnection.contentLengthLong
             if (contentLength > maxSizeBytes) throw IOException("download exceeds size limit")
             if (declaredSize != null && contentLength >= 0 && contentLength != declaredSize) {
@@ -224,5 +232,16 @@ class GitHubClient(
         const val API_BASE = "https://api.github.com"
         const val DEFAULT_MAX_DOWNLOAD_BYTES = 512L * 1024L * 1024L
         const val MAX_CHECKSUM_BYTES = 1024L * 1024L
+
+        /** Allowed hosts for downloaded assets (after redirect following). */
+        private val ALLOWED_HOSTS = setOf(
+            "github.com",
+            "objects.githubusercontent.com",
+            "api.github.com",
+            "githubusercontent.com",
+        )
+
+        /** Returns true if [host] is in the allowed download host allowlist. */
+        fun isAllowedHost(host: String): Boolean = ALLOWED_HOSTS.contains(host)
     }
 }
