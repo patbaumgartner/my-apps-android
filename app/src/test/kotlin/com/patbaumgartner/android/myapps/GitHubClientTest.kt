@@ -57,7 +57,7 @@ class GitHubClientTest {
     fun `download enforces small cap and cleans partial files on overflow`() {
         val directory = Files.createTempDirectory("myapps-download-overflow").toFile()
         val destination = directory.resolve("app.apk").apply { writeText("last-known-good") }
-        val client = GitHubClient(FakeEtagStore(), connectionFactory = {
+        val client = GitHubClient(FakeEtagStore(), validateHost = false, connectionFactory = {
             FakeConnection(bodyBytes = ByteArray(16) { it.toByte() })
         })
 
@@ -78,7 +78,7 @@ class GitHubClientTest {
     fun `checksum download enforces its independently configured small cap`() {
         val directory = Files.createTempDirectory("myapps-checksum-overflow").toFile()
         val destination = directory.resolve("SHA256SUMS")
-        val client = GitHubClient(FakeEtagStore(), connectionFactory = {
+        val client = GitHubClient(FakeEtagStore(), validateHost = false, connectionFactory = {
             FakeConnection(bodyBytes = ByteArray(9))
         })
 
@@ -99,7 +99,7 @@ class GitHubClientTest {
     fun `download rejects declared and actual size mismatch without exposing partial body`() {
         val directory = Files.createTempDirectory("myapps-download-size").toFile()
         val destination = directory.resolve("SHA256SUMS")
-        val client = GitHubClient(FakeEtagStore(), connectionFactory = {
+        val client = GitHubClient(FakeEtagStore(), validateHost = false, connectionFactory = {
             FakeConnection(bodyBytes = byteArrayOf(1, 2, 3))
         })
 
@@ -120,7 +120,7 @@ class GitHubClientTest {
     fun `download interruption removes partial files`() {
         val directory = Files.createTempDirectory("myapps-download-interrupted").toFile()
         val destination = directory.resolve("app.apk")
-        val client = GitHubClient(FakeEtagStore(), connectionFactory = {
+        val client = GitHubClient(FakeEtagStore(), validateHost = false, connectionFactory = {
             FakeConnection(input = InterruptingInputStream())
         })
 
@@ -142,7 +142,7 @@ class GitHubClientTest {
         val directory = Files.createTempDirectory("myapps-download-valid").toFile()
         val destination = directory.resolve("app.apk")
         val expected = byteArrayOf(1, 2, 3, 4)
-        val client = GitHubClient(FakeEtagStore(), connectionFactory = { FakeConnection(bodyBytes = expected) })
+        val client = GitHubClient(FakeEtagStore(), validateHost = false, connectionFactory = { FakeConnection(bodyBytes = expected) })
 
         val result = client.downloadBounded(
             "https://example.invalid/app.apk",

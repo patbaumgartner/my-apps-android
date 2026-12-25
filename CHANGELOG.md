@@ -24,6 +24,29 @@ All notable changes are documented here. The project follows [Semantic Versionin
   the merge step uses the guarded `AUTO_MERGE_TOKEN`, whose fine-grained
   Contents/Pull requests/Workflows write permissions allow merges to trigger CI
   and signed snapshots.
+- **MED-1**: Release workflow validates tag version codes before building: rejects
+  malformed tags (wrong format, leading zeros), minor/patch > 99, and version
+  codes >= 2000000000. Prevents publishing releases the app would reject.
+- **LOW-2**: Device-test prerelease is now a **draft** to prevent accidental
+  installation over real installs.
+- **LOW-3**: `GitHubClient.downloadBounded` now validates the final URL host
+  after redirect following against an allowlist (github.com, objects.githubusercontent.com,
+  api.github.com, githubusercontent.com). Defense-in-depth against redirect attacks.
+- **LOW-4**: `AuthorNote.kt` uses `FontWeight.SemiBold` instead of `FontWeight.Bold`
+  (Manrope font family tops out at SemiBold).
+- **LOW-5**: `LetterIcon` background now uses `MaterialTheme.colorScheme.primary`
+  instead of raw `BrandCyan` for scheme-driven colors.
+- **LOW-6**: `StatusChip` now applies the intended container and content colors
+  (primaryContainer/errorContainer/secondaryContainer/tertiaryContainer) to the
+  AssistChip, enabling proper status visualization with AA contrast.
+- **LOW-7**: Added fleet-shared color tokens to `Color.kt` (CyanContainer,
+  CyanContainerDark, OutlineMuted, OutlineFaint, OutlineMutedDark, OutlineFaintDark,
+  SurfaceHighest) and removed unused `LeafGreen`. GraphiteLight and Coral are
+  fleet tokens preserved for potential future use.
+- **LOW-8**: Fixed AGENTS.md to correctly attribute version decision to
+  `UpdateDecision.afterDownload` (not `ApkVerifier`).
+- **LOW-9**: Aligned gradle action version in device-tests.yml with ci.yml
+  and release.yml (v6.5.0).
 
 ## [0.2.0] - 2026-11-16
 
