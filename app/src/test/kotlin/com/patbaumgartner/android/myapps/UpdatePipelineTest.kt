@@ -275,7 +275,7 @@ class UpdatePipelineTest {
             bytesByUrl["https://example.invalid/${app.repo}/shared.apk"] = apk
             bytesByUrl["https://example.invalid/${app.repo}/SHA256SUMS"] = manifest
         }
-        return GitHubClient(FakeEtagStore, connectionFactory = { url ->
+        return GitHubClient(FakeEtagStore, validateHost = false, connectionFactory = { url ->
             val bytes = bytesByUrl[url] ?: throw IOException("unexpected URL $url")
             FakeConnection(bytes) {
                 if (deleteApkOnDisconnect && url.endsWith("/shared.apk")) {
