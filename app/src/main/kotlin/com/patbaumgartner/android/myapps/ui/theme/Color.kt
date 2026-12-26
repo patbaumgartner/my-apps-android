@@ -23,4 +23,12 @@ val GraphiteLight = Color(0xFF1E2426)
 val Coral = Color(0xFFC2603F)
 val CoralLight = Color(0xFFE79274)
 val CoralDeep = Color(0xFFAC4B2F)
-val LeafGreen = Color(0xFF43A047)
+
+// Fleet-shared palette tokens.
+val CyanContainer = Color(0xFFD7F3FC)
+val CyanContainerDark = Color(0xFF123642)
+val OutlineMuted = Color(0xFF6C797E)
+val OutlineFaint = Color(0xFFCEDDE2)
+val OutlineMutedDark = Color(0xFF8A9BA1)
+val OutlineFaintDark = Color(0xFF3B4B51)
+val SurfaceHighest = Color(0xFFE2E8E8)
