@@ -10,6 +10,7 @@ import java.net.URL
 import java.nio.file.Files
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -51,6 +52,18 @@ class GitHubClientTest {
 
         assertTrue(result is GitHubResult.NotModified)
         assertEquals(GOOD_STABLE_BODY, (result as GitHubResult.NotModified).cachedBody)
+    }
+
+    @Test
+    fun `download accepts subdomains of allowlisted hosts and rejects lookalikes`() {
+        assertTrue(GitHubClient.isAllowedHost("release-assets.githubusercontent.com"))
+        assertTrue(GitHubClient.isAllowedHost("objects.githubusercontent.com"))
+        assertTrue(GitHubClient.isAllowedHost("github.com"))
+        assertTrue(GitHubClient.isAllowedHost("codeload.github.com"))
+        // exact allowlist entries only match themselves, not longer names
+        assertTrue(!GitHubClient.isAllowedHost("evil-githubusercontent.com"))
+        assertTrue(!GitHubClient.isAllowedHost("githubusercontent.com.evil.example"))
+        assertTrue(!GitHubClient.isAllowedHost("example.com"))
     }
 
     @Test
