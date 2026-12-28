@@ -241,7 +241,17 @@ class GitHubClient(
             "githubusercontent.com",
         )
 
-        /** Returns true if [host] is in the allowed download host allowlist. */
-        fun isAllowedHost(host: String): Boolean = ALLOWED_HOSTS.contains(host)
+        /**
+         * Returns true if [host] is in the allowed download host allowlist.
+         * Accepts subdomains of an allowed host (e.g. GitHub release assets are
+         * served from `release-assets.githubusercontent.com`), but never a bare
+         * suffix match: `evil-githubusercontent.com` is rejected.
+         */
+        fun isAllowedHost(host: String): Boolean {
+            val normalized = host.lowercase().trimEnd('.')
+            return ALLOWED_HOSTS.any { allowed ->
+                normalized == allowed || normalized.endsWith(".$allowed")
+            }
+        }
     }
 }
