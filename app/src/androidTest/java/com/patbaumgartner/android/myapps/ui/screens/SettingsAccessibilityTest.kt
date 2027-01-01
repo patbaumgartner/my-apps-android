@@ -30,7 +30,8 @@ class SettingsAccessibilityTest {
     fun backgroundChecksSwitchIsALabelledToggleable() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
 
-        composeRule.onNodeWithContentDescription("Settings").performClick()
+        // Navigate to Settings via bottom navigation bar
+        composeRule.onNodeWithText(context.getString(R.string.screen_settings)).performClick()
         val backgroundChecks = composeRule.onNodeWithText(
             context.getString(R.string.settings_background_checks)
         )
@@ -48,7 +49,8 @@ class SettingsAccessibilityTest {
     fun notificationsSwitchIsALabelledToggleable() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
 
-        composeRule.onNodeWithContentDescription("Settings").performClick()
+        // Navigate to Settings via bottom navigation bar
+        composeRule.onNodeWithText(context.getString(R.string.screen_settings)).performClick()
         val notifications = composeRule.onNodeWithText(
             context.getString(R.string.settings_notifications)
         )
