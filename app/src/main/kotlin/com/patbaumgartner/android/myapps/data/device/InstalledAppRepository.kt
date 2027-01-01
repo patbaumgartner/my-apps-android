@@ -19,6 +19,31 @@ open class InstalledAppRepository(private val context: Context) {
 
     private val pm: PackageManager get() = context.packageManager
 
+    /**
+     * SHA-256 of the installed APK archive, lowercase hex, or null when it cannot be read.
+     * Lets update checks recognize that the device already runs a release's exact selected
+     * APK without downloading it. The digest is cached per process while the archive file
+     * (path, size, lastModified) is unchanged, so repeated refreshes stay cheap.
+     */
+    open fun archiveSha256(packageId: String): String? = runCatching {
+        val info = pm.getApplicationInfo(packageId, 0)
+        val file = java.io.File(info.sourceDir)
+        if (!file.isFile) return@runCatching null
+        val key = "${file.absolutePath}:${file.length()}:${file.lastModified()}"
+        hashCache.getOrPut(key) { file.inputStream().use { input ->
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(64 * 1024)
+            var read = input.read(buffer)
+            while (read >= 0) {
+                digest.update(buffer, 0, read)
+                read = input.read(buffer)
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        } }
+    }.getOrNull()
+
+    private val hashCache = mutableMapOf<String, String>()
+
     open fun get(packageId: String): InstalledApp? = runCatching {
         val info = if (android.os.Build.VERSION.SDK_INT >= 33) {
             pm.getPackageInfo(packageId, PackageManager.PackageInfoFlags.of(signingFlags(android.os.Build.VERSION.SDK_INT).toLong()))

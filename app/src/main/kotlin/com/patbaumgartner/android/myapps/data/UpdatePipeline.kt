@@ -52,7 +52,11 @@ class UpdateChecker(
     private val gitHub: GitHubClient,
     private val settings: SettingsRepository,
 ) {
-    suspend fun check(app: ApprovedApp, installed: InstalledApp?): CheckOutcome = withContext(Dispatchers.IO) {
+    suspend fun check(
+        app: ApprovedApp,
+        installed: InstalledApp?,
+        installedArchiveSha256: String? = null,
+    ): CheckOutcome = withContext(Dispatchers.IO) {
         if (installed != null && !ApkVerifier.isTrustedSigner(app, installed.signerCertSha256)) {
             return@withContext CheckOutcome.SignatureConflict(installed.signerCertSha256)
         }
@@ -107,6 +111,16 @@ class UpdateChecker(
             }
             fromTag
         } else null
+        // Identity check before downloading: when the installed archive is byte-identical to
+        // this release's selected APK (same SHA-256 as its SHA256SUMS entry), the device
+        // already runs this verified build — the signer was checked above, so there is
+        // nothing to offer and nothing to download. A genuinely new release publishes new
+        // bytes, hence a new checksum, and still reaches the normal offer flow below.
+        if (installed != null && installedArchiveSha256 != null &&
+            expectedSha256Of(gitHub, selection) == installedArchiveSha256
+        ) {
+            return@withContext CheckOutcome.UpToDate(release)
+        }
         val requiresManualAction = stableRelease && installed != null &&
             UpdateDecision.isSnapshotInstalled(installed.versionCode, installed.versionName)
         when (UpdateDecision.shouldOffer(installed?.versionCode, settings.lastOfferedFingerprint(app.repo), fingerprint, candidateVersionCode, installed?.versionName)) {
@@ -123,6 +137,28 @@ class UpdateChecker(
     private fun parseCached(body: String, channel: Channel): ReleaseInfo? = runCatching {
         ReleaseParser.parse(gitHub.parseRelease(body), channel).getOrThrow()
     }.getOrNull()
+
+    /**
+     * Expected SHA-256 of the selected APK from the release's SHA256SUMS asset, or null on
+     * any fetch or parse failure. Null keeps the caller on the normal offer flow: download
+     * time verification is unchanged and still fail-closed.
+     */
+    private fun expectedSha256Of(gitHub: GitHubClient, selection: ApkSelector.Selection): String? {
+        val file = runCatching { File.createTempFile("myapps-checksums", ".txt") }.getOrNull() ?: return null
+        try {
+            gitHub.downloadBounded(
+                selection.checksumsAsset.downloadUrl,
+                file,
+                selection.checksumsAsset.size,
+                GitHubClient.MAX_CHECKSUM_BYTES,
+            ) { _, _ -> }.onFailure { return null }
+            return ApkSelector.expectedSha256(file.readText(), selection.apk.name)
+        } catch (_: Exception) {
+            return null
+        } finally {
+            file.delete()
+        }
+    }
 
     companion object {
         const val SNAPSHOT_TAG = "snapshot"

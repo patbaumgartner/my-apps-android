@@ -35,7 +35,8 @@ class UpdateCheckWorker(
         var updates = 0
         for (app in TrustRegistry.apps) {
             val installed = installedApps.get(app.packageId)
-            when (val outcome = checker.check(app, installed)) {
+            val installedArchiveSha256 = installed?.let { installedApps.archiveSha256(app.packageId) }
+            when (val outcome = checker.check(app, installed, installedArchiveSha256)) {
                 is com.patbaumgartner.android.myapps.data.CheckOutcome.UpdateAvailable ->
                     if (!outcome.requiresManualAction) updates++
                 is com.patbaumgartner.android.myapps.data.CheckOutcome.NotInstalled -> Unit

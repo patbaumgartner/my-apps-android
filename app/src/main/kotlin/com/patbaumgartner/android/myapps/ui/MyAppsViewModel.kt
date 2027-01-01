@@ -153,7 +153,10 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(status = AppStatus.CHECKING, message = null, requiresManualAction = false)
             }
             val installed = withContext(Dispatchers.IO) { installedApps.get(state.app.packageId) }
-            when (val outcome = checker.check(state.app, installed)) {
+            val installedArchiveSha256 = installed?.let {
+                withContext(Dispatchers.IO) { installedApps.archiveSha256(state.app.packageId) }
+            }
+            when (val outcome = checker.check(state.app, installed, installedArchiveSha256)) {
                 is CheckOutcome.UpdateAvailable -> updateState(repo, generation) {
                     val recovery = recoveryMessages[repo]
                     it.copy(
@@ -249,8 +252,19 @@ class MyAppsViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(status = AppStatus.INSTALL_FAILED, message = result.message)
                 }
 
-                is PipelineResult.NoUpdate -> updateState(repo, generation) {
-                    it.copy(status = AppStatus.UP_TO_DATE, message = "Already up to date (no downgrade).")
+                is PipelineResult.NoUpdate -> {
+                    // The verified archive is not newer than the installed build: remember
+                    // this candidate so later checks stop offering the same release object.
+                    // A genuinely new release publishes new bytes and is still offered.
+                    if (!state.fingerprint.isNullOrEmpty()) {
+                        settings.setLastOfferedFingerprint(repo, state.fingerprint)
+                    }
+                    updateState(repo, generation) {
+                        it.copy(
+                            status = AppStatus.UP_TO_DATE,
+                            message = getApplication<Application>().getString(R.string.update_already_up_to_date),
+                        )
+                    }
                 }
 
                 is PipelineResult.ManualActionRequired -> updateState(repo, generation) {

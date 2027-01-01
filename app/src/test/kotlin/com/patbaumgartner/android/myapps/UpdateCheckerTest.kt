@@ -110,6 +110,86 @@ class UpdateCheckerTest {
     }
 
     @Test
+    fun `identical installed archive checksum is up to date without offering or downloading`() = runBlocking {
+        val app = TrustRegistry.self
+        val checksums = "$ARCHIVE_SHA  myapps.apk\n"
+        val client = GitHubClient(
+            FakeEtagStore(),
+            connectionFactory = { url ->
+                when {
+                    url.endsWith("/SHA256SUMS") -> FakeConnection(checksums, URL("https://objects.githubusercontent.com/SHA256SUMS"))
+                    url.endsWith(".apk") -> throw AssertionError("the APK must not be downloaded for an identical build")
+                    else -> FakeConnection(releaseJson(checksums.length))
+                }
+            },
+        )
+        val installed = InstalledApp(app.packageId, "snapshot-ed73082", 2_000_000_032L, app.signerCertSha256.first())
+
+        val outcome = UpdateChecker(client, settings).check(app, installed, ARCHIVE_SHA)
+
+        assertTrue("expected UpToDate, got $outcome", outcome is CheckOutcome.UpToDate)
+    }
+
+    @Test
+    fun `different installed archive checksum still offers the update`() = runBlocking {
+        val app = TrustRegistry.self
+        val checksums = "$ARCHIVE_SHA  myapps.apk\n"
+        val client = GitHubClient(
+            FakeEtagStore(),
+            connectionFactory = { url ->
+                when {
+                    url.endsWith("/SHA256SUMS") -> FakeConnection(checksums, URL("https://objects.githubusercontent.com/SHA256SUMS"))
+                    else -> FakeConnection(releaseJson(checksums.length))
+                }
+            },
+        )
+        val installed = InstalledApp(app.packageId, "snapshot-oldbuild", 2_000_000_031L, app.signerCertSha256.first())
+
+        val outcome = UpdateChecker(client, settings).check(app, installed, "b".repeat(64))
+
+        assertTrue("expected UpdateAvailable, got $outcome", outcome is CheckOutcome.UpdateAvailable)
+    }
+
+    @Test
+    fun `missing checksum entry for the selected apk falls back to the offer flow`() = runBlocking {
+        val app = TrustRegistry.self
+        val checksums = "${"c".repeat(64)}  other-app.apk\n"
+        val client = GitHubClient(
+            FakeEtagStore(),
+            connectionFactory = { url ->
+                when {
+                    url.endsWith("/SHA256SUMS") -> FakeConnection(checksums, URL("https://objects.githubusercontent.com/SHA256SUMS"))
+                    else -> FakeConnection(releaseJson(checksums.length))
+                }
+            },
+        )
+        val installed = InstalledApp(app.packageId, "snapshot-oldbuild", 2_000_000_031L, app.signerCertSha256.first())
+
+        val outcome = UpdateChecker(client, settings).check(app, installed, ARCHIVE_SHA)
+
+        assertTrue("expected UpdateAvailable, got $outcome", outcome is CheckOutcome.UpdateAvailable)
+    }
+
+    @Test
+    fun `checksum fetch failure falls back to the offer flow instead of blocking the check`() = runBlocking {
+        val app = TrustRegistry.self
+        val client = GitHubClient(
+            FakeEtagStore(),
+            connectionFactory = { url ->
+                when {
+                    url.endsWith("/SHA256SUMS") -> throw java.io.IOException("checksums unreachable")
+                    else -> FakeConnection(releaseJson(68))
+                }
+            },
+        )
+        val installed = InstalledApp(app.packageId, "snapshot-oldbuild", 2_000_000_031L, app.signerCertSha256.first())
+
+        val outcome = UpdateChecker(client, settings).check(app, installed, ARCHIVE_SHA)
+
+        assertTrue("expected UpdateAvailable, got $outcome", outcome is CheckOutcome.UpdateAvailable)
+    }
+
+    @Test
     fun `channel and download operations invalidate stale work in both directions`() {
         val generations = RepoOperationGenerations()
         val repo = TrustRegistry.SELF_REPO
@@ -148,7 +228,10 @@ class UpdateCheckerTest {
         override fun cachedBody(path: String): String? = body
     }
 
-    private class FakeConnection(body: String) : HttpURLConnection(URL("https://example.invalid/release")) {
+    private class FakeConnection(
+        body: String,
+        url: URL = URL("https://example.invalid/release"),
+    ) : HttpURLConnection(url) {
         private val bytes = body.toByteArray()
 
         override fun disconnect() = Unit
@@ -160,6 +243,23 @@ class UpdateCheckerTest {
     }
 
     companion object {
+        private val ARCHIVE_SHA = "a".repeat(64)
+
+        /** A stable v1.0.0 release whose SHA256SUMS asset declares [checksumsSize] bytes. */
+        private fun releaseJson(checksumsSize: Int): String = """
+            {
+              "id": 42,
+              "tag_name": "v1.0.0",
+              "name": "v1.0.0",
+              "prerelease": false,
+              "draft": false,
+              "assets": [
+                {"id":7,"name":"myapps.apk","size":4,"browser_download_url":"https://objects.githubusercontent.com/myapps.apk"},
+                {"id":8,"name":"SHA256SUMS","size":$checksumsSize,"browser_download_url":"https://objects.githubusercontent.com/SHA256SUMS"}
+              ]
+            }
+        """.trimIndent()
+
         private val GOOD_RELEASE = """
             {
               "id": 42,
