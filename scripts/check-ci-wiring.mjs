@@ -39,7 +39,10 @@ const build = job(ci, 'build');
 const instrumented = job(ci, 'instrumented');
 const verify = job(ci, 'verify');
 assert.match(build, /^ {4}name: Build and unit tests$/m);
-assert.match(build, /testDebugUnitTest lintDebug assembleDebug assembleRelease/);
+// Folded scalars (`>-`) and line continuations wrap long commands; join the
+// wraps before matching the gate command.
+const buildCommand = build.replace(/[ \t]*\\?[ \t]*\n[ \t]+/g, ' ');
+assert.match(buildCommand, /testDebugUnitTest lintDebug assembleDebug assembleRelease assembleDebugAndroidTest bundleRelease/);
 assert.match(build, /node scripts\/check-ci-wiring\.mjs/);
 assert.match(build, /node --test scripts\/check-ci-wiring\.test\.mjs/);
 assert.match(build, /node scripts\/check-manual-channel-switch\.mjs/);
@@ -50,8 +53,9 @@ assert.match(verify, /^ {4}name: Test, lint, and package$/m);
 assert.match(verify, /^ {4}if: \$\{\{ always\(\) \}\}$/m);
 assert.match(verify, /^ {4}needs: \[build, instrumented\]$/m);
 assert.match(verify, /^ {4}timeout-minutes: 5$/m);
-assert.match(verify, /test "\$\{\{ needs\.build\.result \}\}" = "success"/);
-assert.match(verify, /test "\$\{\{ needs\.instrumented\.result \}\}" = "success"/);
+assert.match(verify, /BUILD_RESULT: \$\{\{ needs\.build\.result \}\}/);
+assert.match(verify, /INSTRUMENTED_RESULT: \$\{\{ needs\.instrumented\.result \}\}/);
+assert.match(verify, /exit "\$failed"/);
 
 const preflightIndex = autoMerge.indexOf('- name: Verify main requires the aggregate CI check');
 const mergeIndex = autoMerge.indexOf('gh pr merge --auto --rebase');

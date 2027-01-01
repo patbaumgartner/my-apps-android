@@ -55,7 +55,9 @@ jobs:
         run: node scripts/check-snapshot-base.mjs
 
       - name: Test, lint, and package
-        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug assembleRelease
+        run: >-
+          ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug assembleRelease
+          assembleDebugAndroidTest bundleRelease
 
       - name: Upload failure reports
         if: failure()
@@ -129,14 +131,22 @@ jobs:
     timeout-minutes: 5
 
     steps:
-      - name: Assert build and instrumented tests passed
+      - name: Require build and instrumented success
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          INSTRUMENTED_RESULT: ${{ needs.instrumented.result }}
         run: |
-          if ! test "${{ needs.build.result }}" = "success"; then
-            echo "::error::Build and unit tests result was '${{ needs.build.result }}', not 'success'."
-            exit 1
+          set -euo pipefail
+          failed=0
+          if [ "$BUILD_RESULT" != "success" ]; then
+            echo "::error::Build and unit tests did not succeed: $BUILD_RESULT"
+            failed=1
           fi
-          if ! test "${{ needs.instrumented.result }}" = "success"; then
-            echo "::error::Instrumented tests result was '${{ needs.instrumented.result }}', not 'success'."
-            exit 1
+          if [ "$INSTRUMENTED_RESULT" != "success" ]; then
+            echo "::error::Instrumented tests did not succeed: $INSTRUMENTED_RESULT"
+            failed=1
           fi
-          echo "Build and instrumented tests both succeeded."
+          if [ "$failed" -eq 0 ]; then
+            echo "Build, unit tests, and instrumented tests all succeeded."
+          fi
+          exit "$failed"
