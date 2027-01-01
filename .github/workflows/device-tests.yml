@@ -122,4 +122,4 @@ jobs:
             gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/device-tests" || true
           fi
           gh release create device-tests --repo "$GITHUB_REPOSITORY" --title "Device test APKs" \
-            --prerelease --draft --target "$GITHUB_SHA" --notes-file "$notes" dist/*
+            --prerelease --target "$GITHUB_SHA" --notes-file "$notes" dist/*
