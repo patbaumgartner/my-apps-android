@@ -72,8 +72,8 @@ jobs:
         run: |
           if [ -z "$GH_TOKEN" ]; then
             echo "::error::AUTO_MERGE_TOKEN is empty or not configured." \
-              "Add a fine-grained token with Contents, Pull requests, and Workflows write access;" \
-              "auto-merge remains disabled."
+              "Add a fine-grained token with Contents write, Pull requests write, and Workflows write" \
+              "on this repository so merged pushes trigger CI and releases; auto-merge remains disabled."
             exit 1
           fi
           gh pr merge --auto --rebase "$PR_URL"
